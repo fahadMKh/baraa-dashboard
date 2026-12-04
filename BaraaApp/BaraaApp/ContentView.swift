@@ -3,12 +3,8 @@ import SwiftUI
 struct ContentView: View {
     @Environment(DataService.self) private var data
     @Environment(AuthService.self) private var auth
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.horizontalSizeClass) private var hSizeClass
-    @State private var showSemesterPicker = false
-    @State private var showExportSheet = false
+    @State private var showFilterSheet = false
     @State private var showProfileSheet = false
-    @State private var pdfData: Data?
 
     private var userRole: UserRole {
         auth.currentUser?.role ?? .executor // لن يحدث لأن الدخول إلزامي
@@ -16,6 +12,10 @@ struct ContentView: View {
 
     private var allowedTabs: [AppTab] {
         AppTab.allowedTabs(for: userRole)
+    }
+
+    private var canExportReport: Bool {
+        userRole == .admin || userRole == .leader
     }
 
     var body: some View {
@@ -50,41 +50,34 @@ struct ContentView: View {
                     tabPage { SemesterComparisonView() }
                 }
             }
-            if allowedTabs.contains(.search) {
-                Tab("البحث", systemImage: "magnifyingglass") {
-                    tabPage { SearchView() }
-                }
-            }
             if allowedTabs.contains(.alerts) {
                 Tab("التنبيهات", systemImage: "bell.badge.fill") {
                     tabPage { AlertsView() }
                 }
             }
+            // دور .search: يظهر البحث كزر زجاجي منفصل في نهاية شريط التبويبات (iOS 26)
+            if allowedTabs.contains(.search) {
+                Tab("البحث", systemImage: "magnifyingglass", role: .search) {
+                    tabPage { SearchView() }
+                }
+            }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tabBarMinimizeBehavior(.onScrollDown)
         .background { SyncBanner() }
-        .overlay {
-            if hSizeClass == .compact {
-                DynamicIslandBanner()
-            }
+        .overlay(alignment: .top) {
+            DynamicIslandBanner()
         }
-        .sheet(isPresented: $showSemesterPicker) {
+        .sheet(isPresented: $showFilterSheet) {
             FilterSheet()
-        }
-        .sheet(isPresented: $showExportSheet) {
-            if let pdf = pdfData {
-                ShareSheet(items: [pdf])
-            }
         }
         .sheet(isPresented: $showProfileSheet) {
             ProfileSheet()
         }
-        .environment(\.layoutDirection, .rightToLeft)
-        .onChange(of: auth.currentUser) { _, newUser in
+        // يتيح لأمر "خيارات الفلترة" في شريط القوائم (iPad/Mac) فتح الورقة
+        .focusedSceneValue(\.showFilterSheet, $showFilterSheet)
+        .onChange(of: auth.currentUser, initial: true) { _, newUser in
             applyRoleFilter(newUser)
-        }
-        .onAppear {
-            applyRoleFilter(auth.currentUser)
         }
     }
 
@@ -108,89 +101,80 @@ struct ContentView: View {
     }
 
     // MARK: - غلاف مشترك لكل تبويبة
+    /// مكوّنات النظام القياسية فقط (NavigationStack + toolbar) لتحصل تلقائياً على مظهر Liquid Glass.
     private func tabPage<V: View>(@ViewBuilder _ content: () -> V) -> some View {
         NavigationStack {
-            ZStack {
-                AnimatedGradientBackground().ignoresSafeArea()
-                VStack(spacing: 0) {
-                    if hSizeClass == .compact {
-                        SyncStatusBar()
-                    }
-                    content()
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    profileButton
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    filterButton
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if userRole == .admin || userRole == .leader {
-                        Button {
-                            pdfData = PDFExporter.generateReport(data: data)
-                            showExportSheet = true
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .foregroundStyle(toolbarColor)
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    RefreshButton(isLoading: data.isLoading, color: toolbarColor) {
-                        Task { await data.refresh() }
-                    }
-                }
-            }
-            .navigationTitle(AppConfig.projectName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(scheme == .dark ? .dark : .light, for: .navigationBar)
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { AppBackground() }
+                .navigationTitle(AppConfig.projectName)
+                .navigationSubtitle(syncSubtitle)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { toolbarContent }
         }
     }
 
-    // MARK: - مشترك
-    private var profileButton: some View {
-        Button { showProfileSheet = true } label: {
-            HStack(spacing: 5) {
-                Image(systemName: auth.currentUser?.role.icon ?? "person.circle")
-                if let user = auth.currentUser {
-                    Text(user.name)
-                        .font(.caption2)
-                        .lineLimit(1)
+    // MARK: - Toolbar
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                showProfileSheet = true
+            } label: {
+                Label("الملف الشخصي", systemImage: auth.currentUser?.role.icon ?? "person.circle")
+            }
+        }
+
+        ToolbarSpacer(.fixed, placement: .topBarLeading)
+
+        ToolbarItem(placement: .topBarLeading) {
+            Button {
+                showFilterSheet = true
+            } label: {
+                Label(filterLabel,
+                      systemImage: data.isFiltered ? "line.3.horizontal.decrease.circle.fill" : "calendar")
+                    .labelStyle(.titleAndIcon)
+            }
+            .tint(data.isFiltered ? Color.pulseTeal : nil)
+            .accessibilityLabel("خيارات الفلترة")
+            .accessibilityValue(filterLabel)
+        }
+
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                Task { await data.refresh() }
+            } label: {
+                Label(data.isLoading ? "جارٍ التحديث…" : "تحديث البيانات", systemImage: "arrow.clockwise")
+                    .symbolEffect(.rotate, options: .repeat(.continuous), isActive: data.isLoading)
+            }
+            .disabled(data.isLoading)
+
+            if canExportReport {
+                // يُولَّد ملف PDF عند المشاركة فقط (وليس عند فتح القائمة)
+                ShareLink(
+                    item: PDFReport(data: data),
+                    preview: SharePreview("تقرير بارع", image: Image(systemName: "doc.richtext"))
+                ) {
+                    Label("مشاركة التقرير (PDF)", systemImage: "square.and.arrow.up")
                 }
             }
-            .foregroundStyle(toolbarColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(toolbarColor.opacity(0.12))
-            .clipShape(Capsule())
         }
     }
 
-    private var filterButton: some View {
-        Button { showSemesterPicker = true } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "calendar")
-                Text(filterLabel)
-                    .font(.subheadline)
-                if data.isFiltered {
-                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
-                        .font(.caption)
-                }
+    // MARK: - حالة الاتصال (تظهر كعنوان فرعي تحت عنوان الشاشة)
+    private var syncSubtitle: Text {
+        switch data.syncStatus {
+        case .syncing:
+            return Text("جارٍ المزامنة…")
+        case .failure:
+            return Text("غير متصل")
+        default:
+            guard data.errorMessage == nil else { return Text("غير متصل") }
+            if let date = data.lastUpdated {
+                return Text("متصل · آخر مزامنة \(date.formatted(.dateTime.hour().minute().locale(AppLocale.arabic)))")
             }
-            .foregroundStyle(toolbarColor)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(data.isFiltered
-                        ? toolbarColor.opacity(0.22)
-                        : toolbarColor.opacity(0.12))
-            .clipShape(Capsule())
+            return Text("متصل")
         }
-    }
-
-    private var toolbarColor: Color {
-        scheme == .dark ? .white : Color.baraTealDark
     }
 
     private var filterLabel: String {
@@ -198,231 +182,134 @@ struct ContentView: View {
             return "نطاق مخصص"
         }
         switch data.selectedSemesters.count {
-        case 0:  return "جميع الفصول"
+        case 0:  return "كل الفصول"
         case 1:
-            let id = data.selectedSemesters.first!
-            return AppConfig.semesters.first { $0.id == id }?.label ?? "فصل"
+            // اختصار تسمية الفصل: "الفصل الأول 1447" → "الأول ١٤٤٧"
+            if let id = data.selectedSemesters.first,
+               let sem = AppConfig.semesters.first(where: { $0.id == id }) {
+                let ordinals = ["الأول","الثاني","الثالث","الرابع"]
+                let idx = sem.num - 1
+                let ord = (idx >= 0 && idx < ordinals.count) ? ordinals[idx] : "\(sem.num)"
+                return "\(ord) \(sem.year.arabicDigits)"
+            }
+            return "فصل"
         default:
             return "\(data.selectedSemesters.count.arabicFormatted) فصول"
         }
     }
 }
 
-// MARK: - Refresh Button (toolbar)
-struct RefreshButton: View {
-    let isLoading: Bool
-    let color: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(color)
-        }
-        .disabled(isLoading)
-    }
-}
-
-// MARK: - Sync Now Button (status bar)
-struct SyncNowButton: View {
-    let isLoading: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.caption.bold())
-                Text("مزامنة الآن")
-                    .font(.caption.bold())
-            }
-            .foregroundStyle(Color.baraAccent)
-        }
-        .disabled(isLoading)
-    }
-}
-
-// MARK: - Sync Status Bar (persistent row below nav bar)
-struct SyncStatusBar: View {
-    @Environment(DataService.self) private var data
-    @Environment(\.colorScheme) private var scheme
-
-    private var isConnected: Bool {
-        switch data.syncStatus {
-        case .failure: return false
-        default:       return data.errorMessage == nil
-        }
-    }
-
-    private var statusColor: Color { isConnected ? .green : .red }
-    private var statusLabel: String { isConnected ? "متصل" : "غير متصل" }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 7, height: 7)
-                    .overlay(
-                        Circle()
-                            .fill(statusColor.opacity(0.35))
-                            .frame(width: 13, height: 13)
-                    )
-                Text(statusLabel)
-                    .font(.caption)
-                    .foregroundStyle(statusColor)
-            }
-            Spacer()
-            SyncNowButton(isLoading: data.isLoading) {
-                Task { await data.refresh() }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(
-            scheme == .dark
-                ? Color.black.opacity(0.25)
-                : Color.white.opacity(0.55)
-        )
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.5)
-        }
-    }
+// MARK: - Focused Values (أوامر شريط القوائم)
+extension FocusedValues {
+    /// ربط فتح ورقة الفلترة للنافذة النشطة
+    @Entry var showFilterSheet: Binding<Bool>?
 }
 
 // MARK: - Filter Sheet (multi-semester + date range)
+/// نموذج قياسي (Form) داخل NavigationStack — يرث خلفية الورقة الزجاجية وأزرار الشريط القياسية
 struct FilterSheet: View {
     @Environment(DataService.self) private var data
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
 
     @State private var localSemesters: Set<String> = []
     @State private var useDateRange = false
     @State private var localFrom: Date = Calendar.current.date(byAdding: .month, value: -3, to: Date()) ?? Date()
     @State private var localTo: Date = Date()
 
-    private var textColor: Color { scheme == .dark ? .white : Color.baraTealDark }
-
     var body: some View {
-        ZStack {
-            AnimatedGradientBackground()
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Button("إغلاق") { dismiss() }
-                        .foregroundStyle(textColor.opacity(0.7))
-                    Spacer()
-                    Text("خيارات الفلترة")
-                        .font(.headline.bold())
-                        .foregroundStyle(textColor)
-                    Spacer()
-                    Button("تطبيق") { apply(); dismiss() }
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Color.baraAccent)
-                }
-                .padding()
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            SectionHeader(title: "الفصول الدراسية")
-                            if let currentId = AppConfig.currentSemesterId {
-                                Button {
-                                    localSemesters = [currentId]
-                                    useDateRange = false
-                                } label: {
-                                    Label("الفصل الحالي", systemImage: "clock.badge.checkmark")
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Color.baraAccent)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(12)
-                                        .background(Color.baraAccent.opacity(0.12))
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            MultiSelectRow(
-                                label: "جميع الفصول",
-                                systemImage: "calendar.badge.checkmark",
-                                isSelected: localSemesters.isEmpty
-                            ) {
-                                localSemesters = []
-                                useDateRange = false
-                            }
-                            ForEach(AppConfig.semesters) { sem in
-                                MultiSelectRow(
-                                    label: sem.label,
-                                    systemImage: "calendar",
-                                    isSelected: localSemesters.contains(sem.id)
-                                ) {
-                                    if localSemesters.contains(sem.id) {
-                                        localSemesters.remove(sem.id)
-                                    } else {
-                                        localSemesters.insert(sem.id)
-                                    }
-                                    useDateRange = false
-                                }
-                            }
-                        }
-
-                        Divider().padding(.vertical, 4)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Toggle("", isOn: $useDateRange)
-                                    .labelsHidden()
-                                    .tint(Color.baraAccent)
-                                    .onChange(of: useDateRange) { _, on in
-                                        if on { localSemesters = [] }
-                                    }
-                                Spacer()
-                                Text("نطاق مخصص (من تاريخ لتاريخ)")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(textColor)
-                            }
-                            if useDateRange {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    DateRow(label: "من", date: $localFrom)
-                                    DateRow(label: "إلى", date: $localTo)
-                                }
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                        }
-
-                        Divider().padding(.vertical, 4)
-
+        NavigationStack {
+            Form {
+                if let currentId = AppConfig.currentSemesterId {
+                    Section {
                         Button {
-                            localSemesters = []
+                            localSemesters = [currentId]
                             useDateRange = false
-                            apply()
-                            dismiss()
                         } label: {
-                            Label("عرض كل البيانات", systemImage: "arrow.counterclockwise")
-                                .font(.subheadline)
-                                .foregroundStyle(Color.baraDanger)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(12)
-                                .background(Color.baraDanger.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Label("الفصل الحالي", systemImage: "clock.badge.checkmark")
                         }
-                        .buttonStyle(.plain)
                     }
-                    .padding()
-                    .animation(.spring(response: 0.35), value: useDateRange)
+                }
+
+                Section("الفصول الدراسية") {
+                    selectionRow("جميع الفصول", systemImage: "calendar.badge.checkmark",
+                                 isSelected: localSemesters.isEmpty && !useDateRange) {
+                        localSemesters = []
+                        useDateRange = false
+                    }
+                    ForEach(AppConfig.semesters) { sem in
+                        selectionRow(sem.label, systemImage: "calendar",
+                                     isSelected: localSemesters.contains(sem.id)) {
+                            if localSemesters.contains(sem.id) {
+                                localSemesters.remove(sem.id)
+                            } else {
+                                localSemesters.insert(sem.id)
+                            }
+                            useDateRange = false
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle("نطاق مخصص (من تاريخ لتاريخ)", isOn: $useDateRange.animation())
+                        .onChange(of: useDateRange) { _, on in
+                            if on { localSemesters = [] }
+                        }
+                    if useDateRange {
+                        Group {
+                            DatePicker("من", selection: $localFrom, displayedComponents: .date)
+                            DatePicker("إلى", selection: $localTo, in: localFrom..., displayedComponents: .date)
+                        }
+                        .environment(\.calendar, Calendar(identifier: .islamicUmmAlQura))
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        localSemesters = []
+                        useDateRange = false
+                        apply()
+                        dismiss()
+                    } label: {
+                        Label("عرض كل البيانات", systemImage: "arrow.counterclockwise")
+                    }
+                }
+            }
+            .navigationTitle("خيارات الفلترة")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("إغلاق", role: .close) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("تطبيق", role: .confirm) { apply(); dismiss() }
                 }
             }
         }
-        .presentationDetents([.large])
-        .presentationDragIndicator(.visible)
-        .environment(\.layoutDirection, .rightToLeft)
+        .presentationDetents([.medium, .large])
         .onAppear {
             localSemesters = data.selectedSemesters
             useDateRange   = data.dateFrom != nil || data.dateTo != nil
             if let f = data.dateFrom { localFrom = f }
             if let t = data.dateTo   { localTo   = t }
         }
+    }
+
+    private func selectionRow(_ label: String, systemImage: String, isSelected: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Label(label, systemImage: systemImage)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.tint)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func apply() {
@@ -437,198 +324,112 @@ struct FilterSheet: View {
     }
 }
 
-// MARK: - Multi Select Row
-struct MultiSelectRow: View {
-    let label: String
-    let systemImage: String
-    let isSelected: Bool
-    let action: () -> Void
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        Button(action: action) {
-            HStack {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? Color.baraAccent : Color.primary.opacity(0.4))
-                Spacer()
-                Label(label, systemImage: systemImage)
-                    .font(.subheadline)
-                    .foregroundStyle(scheme == .dark ? Color.white : Color.baraTealDark)
-            }
-            .padding(12)
-            .background(isSelected ? Color.baraAccent.opacity(0.15) : Color.primary.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.baraAccent.opacity(0.4), lineWidth: 1)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Date Row
-struct DateRow: View {
-    let label: String
-    @Binding var date: Date
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        HStack {
-            DatePicker("", selection: $date, displayedComponents: .date)
-                .datePickerStyle(.compact)
-                .labelsHidden()
-                .environment(\.calendar, Calendar(identifier: .islamicUmmAlQura))
-                .environment(\.locale, Locale(identifier: "ar_SA"))
-            Spacer()
-            Text(label)
-                .font(.subheadline)
-                .foregroundStyle(scheme == .dark ? .white : Color.baraTealDark)
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-// MARK: - Share Sheet
-struct ShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
-}
-
 // MARK: - Profile Sheet (الملف الشخصي — عرض فقط بدون إدارة مستخدمين)
 struct ProfileSheet: View {
     @Environment(AuthService.self) private var auth
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
-
-    private var textColor: Color { scheme == .dark ? .white : Color.baraTealDark }
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AnimatedGradientBackground()
-                ScrollView {
-                    VStack(spacing: 20) {
-                        // معلومات المستخدم الحالي
-                        if let user = auth.currentUser {
-                            // بطاقة المستخدم
-                            HStack(spacing: 14) {
-                                Image(systemName: user.role.icon)
-                                    .font(.title)
-                                    .foregroundStyle(Color.baraTealDark)
-                                    .frame(width: 52, height: 52)
-                                    .background(Color.baraAccent.opacity(0.15))
-                                    .clipShape(Circle())
+            ScrollView {
+                VStack(spacing: 20) {
+                    // معلومات المستخدم الحالي
+                    if let user = auth.currentUser {
+                        // بطاقة المستخدم
+                        HStack(spacing: 14) {
+                            Image(systemName: user.role.icon)
+                                .font(.title)
+                                .foregroundStyle(Color.baraTealDark)
+                                .frame(width: 52, height: 52)
+                                .background(Color.baraAccent.opacity(0.15), in: .circle)
+                                .accessibilityHidden(true)
 
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(user.name)
-                                        .font(.headline.bold())
-                                    Text(user.role.label)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    if let team = user.team {
-                                        Text("فريق \(team)")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.baraAccent)
-                                    }
-                                    if let stage = user.stage {
-                                        Text("المرحلة \(stage)")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.baraPrimary)
-                                    }
-                                }
-                                Spacer()
-                            }
-                            .glassCard(padding: 16)
-
-                            // الصلاحيات
-                            VStack(alignment: .leading, spacing: 8) {
-                                SectionHeader(title: "صلاحياتك")
-                                Text(user.role.description)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(user.name)
+                                    .font(.headline.bold())
+                                Text(user.role.label)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-
-                                let tabs = AppTab.allowedTabs(for: user.role)
-                                FlowLayout(spacing: 4) {
-                                    ForEach(tabs, id: \.self) { tab in
-                                        Text(tab.rawValue)
-                                            .font(.caption2)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                            .background(Color.baraAccent.opacity(0.15))
-                                            .clipShape(Capsule())
-                                    }
+                                if let team = user.team {
+                                    Text("فريق \(team)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.baraAccent)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if let stage = user.stage {
+                                    Text("المرحلة \(stage)")
+                                        .font(.caption)
+                                        .foregroundStyle(Color.baraPrimary)
+                                }
                             }
-                            .glassCard(padding: 14)
-
-                            // مصدر الدخول
-                            HStack(spacing: 6) {
-                                Image(systemName: auth.isUnifiedMode ? "globe" : "internaldrive")
-                                    .foregroundStyle(auth.isUnifiedMode ? .green : .orange)
-                                Text(auth.isUnifiedMode ? "دخول موحّد مع المنصة" : "دخول محلي")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(auth.isUnifiedMode ? Color.green.opacity(0.08) : Color.orange.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                            // ملاحظة إدارة الحسابات
-                            HStack(spacing: 8) {
-                                Image(systemName: "info.circle.fill")
-                                    .foregroundStyle(Color.baraPrimary)
-                                Text("لإدارة الحسابات والصلاحيات، استخدم لوحة التحكم في منصة الويب")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(Color.baraPrimary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                            // زر تسجيل الخروج
-                            Button {
-                                auth.logout()
-                                dismiss()
-                            } label: {
-                                Label("تسجيل الخروج", systemImage: "rectangle.portrait.and.arrow.forward")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(Color.baraDanger)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(14)
-                                    .background(Color.baraDanger.opacity(0.12))
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                            }
-                            .buttonStyle(.plain)
+                            Spacer()
                         }
+                        .surfaceCard(padding: 16)
+                        .accessibilityElement(children: .combine)
+
+                        // الصلاحيات
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionHeader(title: "صلاحياتك")
+                            Text(user.role.description)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+
+                            let tabs = AppTab.allowedTabs(for: user.role)
+                            FlowLayout(spacing: 4) {
+                                ForEach(tabs, id: \.self) { tab in
+                                    Text(tab.rawValue)
+                                        .font(.caption2)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(Color.baraAccent.opacity(0.15), in: .capsule)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .surfaceCard(padding: 14)
+
+                        // مصدر الدخول
+                        Label(auth.isUnifiedMode ? "دخول موحّد مع المنصة" : "دخول محلي",
+                              systemImage: auth.isUnifiedMode ? "globe" : "internaldrive")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background((auth.isUnifiedMode ? Color.green : Color.orange).opacity(0.08),
+                                        in: .rect(cornerRadius: 8))
+
+                        // ملاحظة إدارة الحسابات
+                        Label("لإدارة الحسابات والصلاحيات، استخدم لوحة التحكم في منصة الويب",
+                              systemImage: "info.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.baraPrimary.opacity(0.06), in: .rect(cornerRadius: 8))
+
+                        // زر تسجيل الخروج
+                        Button(role: .destructive) {
+                            auth.logout()
+                            dismiss()
+                        } label: {
+                            Label("تسجيل الخروج", systemImage: "rectangle.portrait.and.arrow.forward")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
                     }
-                    .padding()
                 }
+                .padding()
             }
             .navigationTitle("الملف الشخصي")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("إغلاق") { dismiss() }
-                        .foregroundStyle(textColor)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("إغلاق", role: .close) { dismiss() }
                 }
             }
         }
-        .environment(\.layoutDirection, .rightToLeft)
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 }
 

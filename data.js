@@ -78,18 +78,24 @@ class DataEngine {
 
   /**
    * جلب الإعدادات المشتركة من Google Sheet عبر Apps Script
-   * يُرجع: { teams, targets, semesters } أو null
+   * يُرجع: { teams, targets, semesters } عند النجاح،
+   *        null  = الشيت ردّ بنجاح لكن لا توجد إعدادات بعد (يجوز تهيئته)،
+   *        false = تعذّر الجلب (مهلة/شبكة/خطأ) — لا يجوز الكتابة فوق الشيت
    */
   async fetchConfig() {
     const scriptURL = CONFIG.sheets.users?.scriptURL;
     if (!scriptURL) {
       console.warn('⚠️ لم يتم تحديد رابط Apps Script');
-      return null;
+      return false;
     }
     try {
       const resp = await this._fetchWithTimeout(`${scriptURL}?action=getConfig`, 10000);
       const config = await resp.json();
-      if (config && config.status === 'ok' && config.teams && Object.keys(config.teams).length > 0) {
+      if (!config || config.status !== 'ok') {
+        console.error('خطأ في جلب الإعدادات: استجابة غير متوقعة', config);
+        return false;
+      }
+      if (config.teams && Object.keys(config.teams).length > 0) {
         console.log('✅ تم جلب الإعدادات المشتركة:', Object.keys(config.teams).length, 'مرحلة');
         return config;
       }
@@ -97,7 +103,7 @@ class DataEngine {
       return null;
     } catch (err) {
       console.error('خطأ في جلب الإعدادات:', err);
-      return null;
+      return false;
     }
   }
 
@@ -795,11 +801,13 @@ class DataEngine {
     }));
 
     // أسباب النقص الأكثر شيوعاً
+    // تجاهل القيم الشكلية التي يُملأ بها الحقل الإلزامي ("." أو "-" أو "لا يوجد") — ليست أسباباً
+    const isPlaceholder = r => !/[\p{L}\p{N}]/u.test(r) || /^(لا ?يوجد|لا شيء|لاشيء|لا)$/.test(r);
     const deficiencies = {};
     qualRows.forEach(row => {
-      const reason = row[qcol.deficiencyReasons];
-      if (reason && reason.trim()) {
-        deficiencies[reason.trim()] = (deficiencies[reason.trim()] || 0) + 1;
+      const reason = (row[qcol.deficiencyReasons] || '').trim();
+      if (reason && !isPlaceholder(reason)) {
+        deficiencies[reason] = (deficiencies[reason] || 0) + 1;
       }
     });
 

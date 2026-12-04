@@ -30,6 +30,8 @@ class App {
   }
 
   async init() {
+    // الرسوم تملأ غلاف .chart-canvas ذا الارتفاع الثابت بدل نسبة 2:1 (كانت تُمطّ وتتشوّش)
+    if (window.Chart) Chart.defaults.maintainAspectRatio = false;
     this.showLoading(true);
     this._loadAdminSettings();
     try {
@@ -47,10 +49,13 @@ class App {
       // تطبيق الإعدادات المشتركة من الشيت
       if (remoteConfig) {
         this._applyRemoteConfig(remoteConfig);
-      } else {
-        // لا توجد إعدادات في الشيت بعد — ارفع الإعدادات الحالية لتهيئة الشيت
+      } else if (remoteConfig === null) {
+        // الشيت ردّ بأنه لا توجد إعدادات بعد — ارفع الإعدادات الحالية لتهيئته
         console.log('📤 لا توجد إعدادات مشتركة، جارٍ رفع الإعدادات الحالية للشيت...');
         this._saveConfigToSheet();
+      } else {
+        // فشل الجلب (مهلة/شبكة): لا نكتب فوق إعدادات الشيت بالافتراضيات المحلية
+        console.warn('⚠️ تعذّر جلب الإعدادات المشتركة — استخدام النسخة المحلية دون رفع');
       }
 
       // --- توحيد قائمة المستخدمين ---
@@ -250,10 +255,10 @@ class App {
         <div class="stat-card warning">
           <span class="stat-icon">🎯</span>
           <div class="stat-label">إجمالي المستفيدين</div>
-          <div class="stat-value">${stats.totalBeneficiaries.toLocaleString('ar-SA')}</div>
+          <div class="stat-value">${stats.totalBeneficiaries.toLocaleString('ar-SA-u-nu-latn')}</div>
           <div class="stat-sub">من جميع الأنشطة</div>
         </div>
-        <div class="stat-card" style="border-right-color: ${qualLevel.color}">
+        <div class="stat-card">
           <span class="stat-icon">⭐</span>
           <div class="stat-label">مستوى الجودة العام</div>
           <div class="stat-value">${qualScore}<span style="font-size:0.8rem;color:var(--text-light)">/10</span></div>
@@ -303,7 +308,7 @@ class App {
               <div class="lbl">بطاقة فريدة</div>
             </div>
             <div class="card-stat">
-              <div class="val">${s.beneficiaries.toLocaleString('ar-SA')}</div>
+              <div class="val">${s.beneficiaries.toLocaleString('ar-SA-u-nu-latn')}</div>
               <div class="lbl">مستفيد</div>
             </div>
             <div class="card-stat">
@@ -322,11 +327,11 @@ class App {
       <div class="charts-row">
         <div class="chart-container">
           <div class="chart-title">نسبة إنجاز البطاقات لكل فريق</div>
-          <canvas id="chart-completion"></canvas>
+          <div class="chart-canvas"><canvas id="chart-completion"></canvas></div>
         </div>
         <div class="chart-container">
           <div class="chart-title">مستوى الجودة لكل فريق</div>
-          <canvas id="chart-quality"></canvas>
+          <div class="chart-canvas"><canvas id="chart-quality"></canvas></div>
         </div>
       </div>
     `;
@@ -486,7 +491,7 @@ class App {
               <span>${team.completionRate.toFixed(0)}%</span>
             </div>
           </td>
-          <td>${team.beneficiaries.toLocaleString('ar-SA')}</td>
+          <td>${team.beneficiaries.toLocaleString('ar-SA-u-nu-latn')}</td>
           <td><span class="quality-badge" style="background:${qualLvl.color}">${qualLvl.icon} ${team.qualityAvg !== null ? team.qualityAvg.toFixed(1) : '-'}</span></td>
           <td>${team.qualityVisits}</td>
         </tr>
@@ -500,11 +505,11 @@ class App {
       <div class="charts-row">
         <div class="chart-container">
           <div class="chart-title">مقارنة الإنجاز بين الفرق - ${stageConf.label}</div>
-          <canvas id="chart-stage-completion"></canvas>
+          <div class="chart-canvas"><canvas id="chart-stage-completion"></canvas></div>
         </div>
         <div class="chart-container">
           <div class="chart-title">توزيع المستفيدين</div>
-          <canvas id="chart-stage-beneficiaries"></canvas>
+          <div class="chart-canvas"><canvas id="chart-stage-beneficiaries"></canvas></div>
         </div>
       </div>
     `;
@@ -657,7 +662,7 @@ class App {
 
       html += `
         <div class="stats-grid">
-          <div class="stat-card" style="border-right-color:${qualLvl.color}">
+          <div class="stat-card">
             <span class="stat-icon">⭐</span>
             <div class="stat-label">المتوسط العام للجودة</div>
             <div class="stat-value">${qd.overall.toFixed(1)}<span style="font-size:0.8rem;color:var(--text-light)">/10</span></div>
@@ -703,11 +708,11 @@ class App {
       <div class="charts-row">
         <div class="chart-container">
           <div class="chart-title">معايير الجودة التفصيلية</div>
-          <canvas id="chart-quality-criteria"></canvas>
+          <div class="chart-canvas"><canvas id="chart-quality-criteria"></canvas></div>
         </div>
         <div class="chart-container">
           <div class="chart-title">مقارنة جودة الفرق</div>
-          <canvas id="chart-quality-teams"></canvas>
+          <div class="chart-canvas"><canvas id="chart-quality-teams"></canvas></div>
         </div>
       </div>
     `;
@@ -874,14 +879,14 @@ class App {
         <div class="stat-card warning">
           <span class="stat-icon">👥</span>
           <div class="stat-label">المستفيدون</div>
-          <div class="stat-value">${details.beneficiaries.toLocaleString('ar-SA')}</div>
+          <div class="stat-value">${details.beneficiaries.toLocaleString('ar-SA-u-nu-latn')}</div>
         </div>
     `;
 
     if (details.qualityDetails) {
       const ql = details.qualityLevel;
       html += `
-        <div class="stat-card" style="border-right-color:${ql.color}">
+        <div class="stat-card">
           <span class="stat-icon">⭐</span>
           <div class="stat-label">مستوى الجودة</div>
           <div class="stat-value">${details.qualityDetails.overall.toFixed(1)}</div>
@@ -1227,7 +1232,7 @@ class App {
   updateLastFetchTime() {
     const el = document.getElementById('last-update');
     if (el && this.engine.lastFetch) {
-      el.textContent = 'آخر تحديث: ' + this.engine.lastFetch.toLocaleTimeString('ar-SA');
+      el.textContent = 'آخر تحديث: ' + this.engine.lastFetch.toLocaleTimeString('ar-SA-u-nu-latn');
     }
   }
 
@@ -1270,19 +1275,18 @@ class App {
     html += `
       <div class="heatmap-container">
         <div class="heatmap-title">خريطة النشاط (آخر 12 أسبوع)</div>
-        <div class="heatmap-labels">
-          ${dayLabels.map(d => `<span>${d}</span>`).join('')}
-        </div>
-        <div class="heatmap-grid">
-          ${heatmap.map(c => `<div class="heatmap-cell" data-level="${c.level}" data-tooltip="${c.hijriDate}: ${c.count} تنفيذ"></div>`).join('')}
+        <div class="heatmap-body">
+          <div class="heatmap-days">
+            ${dayLabels.map(d => `<span>${d}</span>`).join('')}
+          </div>
+          <div class="heatmap-grid">
+            ${'<div class="heatmap-pad"></div>'.repeat(heatmap[0]?.dayOfWeek || 0)}
+            ${heatmap.map(c => `<div class="heatmap-cell" data-level="${c.level}" data-tooltip="${c.hijriDate}: ${c.count} تنفيذ"></div>`).join('')}
+          </div>
         </div>
         <div class="heatmap-legend">
           <span>أقل</span>
-          <div class="cell" style="background:#ebedf0"></div>
-          <div class="cell" style="background:#9be9a8"></div>
-          <div class="cell" style="background:#40c463"></div>
-          <div class="cell" style="background:#30a14e"></div>
-          <div class="cell" style="background:#216e39"></div>
+          ${[0, 1, 2, 3, 4].map(l => `<div class="heatmap-cell cell" data-level="${l}"></div>`).join('')}
           <span>أكثر</span>
         </div>
       </div>
@@ -1293,11 +1297,11 @@ class App {
       <div class="charts-row">
         <div class="chart-container">
           <div class="chart-title">التقدم الأسبوعي</div>
-          <canvas id="chart-weekly-progress"></canvas>
+          <div class="chart-canvas"><canvas id="chart-weekly-progress"></canvas></div>
         </div>
         <div class="chart-container">
           <div class="chart-title">توزيع وسائل التنفيذ</div>
-          <canvas id="chart-methods"></canvas>
+          <div class="chart-canvas"><canvas id="chart-methods"></canvas></div>
         </div>
       </div>
     `;
@@ -1308,14 +1312,14 @@ class App {
         <div class="charts-row">
           <div class="chart-container">
             <div class="chart-title">الجودة حسب الفترة</div>
-            <canvas id="chart-quality-period"></canvas>
+            <div class="chart-canvas"><canvas id="chart-quality-period"></canvas></div>
           </div>
       `;
       if (patterns.topDeficiencies.length > 0) {
         html += `
           <div class="chart-container">
             <div class="chart-title">أبرز أسباب النقص</div>
-            <canvas id="chart-deficiencies"></canvas>
+            <div class="chart-canvas"><canvas id="chart-deficiencies"></canvas></div>
           </div>
         `;
       }
@@ -1443,7 +1447,7 @@ class App {
       this.charts['chart-deficiencies'] = new Chart(ctx4, {
         type: 'bar',
         data: {
-          labels: patterns.topDeficiencies.map(d => d.reason.substring(0, 30)),
+          labels: patterns.topDeficiencies.map(d => d.reason.length > 24 ? d.reason.substring(0, 24) + '…' : d.reason),
           datasets: [{
             label: 'عدد المرات',
             data: patterns.topDeficiencies.map(d => d.count),
@@ -1504,9 +1508,9 @@ class App {
           <div class="comparison-card">
             <div class="comp-label">المستفيدون</div>
             <div class="comp-values">
-              <span class="comp-val">${s1.totalBeneficiaries.toLocaleString('ar-SA')}</span>
+              <span class="comp-val">${s1.totalBeneficiaries.toLocaleString('ar-SA-u-nu-latn')}</span>
               ${arrow(s1.totalBeneficiaries, s2.totalBeneficiaries)}
-              <span class="comp-val">${s2.totalBeneficiaries.toLocaleString('ar-SA')}</span>
+              <span class="comp-val">${s2.totalBeneficiaries.toLocaleString('ar-SA-u-nu-latn')}</span>
             </div>
           </div>
           <div class="comparison-card">
@@ -1529,11 +1533,11 @@ class App {
         <div class="charts-row">
           <div class="chart-container">
             <div class="chart-title">مقارنة إنجاز الفرق بين الفصلين</div>
-            <canvas id="chart-comp-teams"></canvas>
+            <div class="chart-canvas"><canvas id="chart-comp-teams"></canvas></div>
           </div>
           <div class="chart-container">
             <div class="chart-title">مقارنة الجودة بين الفصلين</div>
-            <canvas id="chart-comp-quality"></canvas>
+            <div class="chart-canvas"><canvas id="chart-comp-quality"></canvas></div>
           </div>
         </div>
       `;
