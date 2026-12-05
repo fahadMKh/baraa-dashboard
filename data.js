@@ -132,12 +132,13 @@ class DataEngine {
     try {
       const rows = await this.fetchSheet(cfg.id, cfg.gid);
       const cols = CONFIG.usersColumns;
-      // تحويل الأدوار العربية للإنجليزية
-      const roleMap = { 'مشرف': 'admin', 'قائد فريق': 'leader', 'قائد': 'leader', 'منفذ': 'executor' };
+      // مستويان فقط: مشرف ومستشار. الأدوار الملغاة (قائد فريق/منفذ) أو غير المعروفة
+      // تُحفظ كـ null فلا يُسمح لصاحبها بالدخول (سابقاً كانت تُعامل كمنفذ)
+      const roleMap = { 'مشرف': 'admin', 'مستشار': 'consultant' };
       return rows.map(row => {
-        let rawRole = (row[cols.role] || 'executor').trim().toLowerCase();
-        let role = roleMap[rawRole] || rawRole; // إذا عربي حوّله، وإلا استخدمه كما هو
-        if (!['admin', 'leader', 'executor'].includes(role)) role = 'executor';
+        const rawRole = (row[cols.role] || '').trim().toLowerCase();
+        let role = roleMap[rawRole] || rawRole;
+        if (!['admin', 'consultant'].includes(role)) role = null;
 
         let pwd = (row[cols.password] || '').trim();
         // إذا كلمة المرور غير مشفرة بـ Base64، شفّرها

@@ -3,6 +3,11 @@
  */
 
 class App {
+  /** مستويا الصلاحية (موحّدان مع تطبيق iOS) */
+  static ROLE_LABELS = { admin: '🛡️ مشرف', consultant: '🧭 مستشار' };
+  /** الصفحات المحجوبة عن المستشار (السجلات غير موجودة في الويب؛ ولوحة التحكم للمشرف فقط) */
+  static CONSULTANT_BLOCKED_VIEWS = ['analytics', 'alerts', 'admin'];
+
   constructor() {
     this.engine = new DataEngine();
     this.currentView = 'overview';
@@ -72,14 +77,19 @@ class App {
         console.log('📦 يتم استخدام قائمة المستخدمين المحلية');
       }
 
-      // تحقق أن الجلسة الحالية لا تزال صالحة
+      // تحقق أن الجلسة الحالية لا تزال صالحة (موجود + دور معتمد)، وحدّث دوره وفريقه من الشيت
       if (this._currentUser) {
         const stillExists = this._sharedUsers.find(u => u.username === this._currentUser.username);
-        if (!stillExists) {
-          console.warn('⚠️ المستخدم الحالي غير موجود في القائمة الموحّدة - تسجيل الخروج');
+        if (!stillExists || !stillExists.role) {
+          console.warn('⚠️ المستخدم الحالي غير موجود أو دوره غير معتمد - تسجيل الخروج');
           this._logout();
+        } else {
+          this._currentUser = { name: stillExists.name, role: stillExists.role, team: stillExists.team, username: stillExists.username };
+          localStorage.setItem('baraa_user', JSON.stringify(this._currentUser));
         }
       }
+      this._applyRoleRestrictions();
+      this._applyDataScope();
 
       this.buildFilterUI();
       this.renderCurrentView();
@@ -180,23 +190,11 @@ class App {
   }
 
   navigateTo(view, params = {}) {
-    // فحص الصلاحيات
-    if (this._currentUser) {
-      const role = this._currentUser.role;
-      if (role === 'executor') {
-        // المنفذ يرى فقط: النظرة العامة + البحث
-        if (!['overview', 'search', 'team-detail'].includes(view)) {
-          this.showToast('ليس لديك صلاحية الوصول لهذا القسم');
-          return;
-        }
-      } else if (role === 'leader') {
-        // قائد الفريق يرى كل شيء ما عدا لوحة التحكم
-        if (view === 'admin') {
-          this.showToast('لوحة التحكم متاحة للمشرف فقط');
-          return;
-        }
-      }
-      // admin يرى كل شيء
+    // فحص الصلاحيات: المشرف يرى كل شيء؛ المستشار محجوب عنه التحليلات والتنبيهات ولوحة التحكم
+    if (this._currentUser && this._currentUser.role === 'consultant'
+        && App.CONSULTANT_BLOCKED_VIEWS.includes(view)) {
+      this.showToast(view === 'admin' ? 'لوحة التحكم متاحة للمشرف فقط' : 'ليس لديك صلاحية الوصول لهذا القسم');
+      return;
     }
 
     this.currentView = view;
@@ -1205,6 +1203,7 @@ class App {
 
     try {
       await this.engine.fetchAll();
+      this._applyDataScope(); // البيانات الجديدة كاملة — نعيد تقييدها بنطاق المستشار
       this.renderCurrentView();
       this.updateLastFetchTime();
       this.showToast('تم تحديث البيانات');
@@ -1872,12 +1871,12 @@ class App {
         </div>
       `;
     }
-    const roleLabels = { admin: '🛡️ مشرف', leader: '👨‍💼 قائد فريق', executor: '🧑‍💻 منفذ' };
+    const roleLabels = App.ROLE_LABELS;
+    const scopeLabel = user.team ? (CONFIG.stages[user.team] ? `المرحلة ${user.team}` : `فريق ${user.team}`) : '';
     return `
       <div class="admin-notice" style="background:rgba(111,169,108,0.1);border-color:rgba(111,169,108,0.3);color:#3D7A62">
         👤 مرحباً <strong>${user.name}</strong> — ${roleLabels[user.role] || user.role}
-        ${user.role === 'leader' ? ` — فريق <strong>${user.team}</strong>` : ''}
-        ${user.role === 'executor' ? ` — فريق <strong>${user.team}</strong>` : ''}
+        ${user.role === 'consultant' && scopeLabel ? ` — <strong>${scopeLabel}</strong>` : ''}
         <a href="javascript:void(0)" onclick="app._logout()" style="color:var(--danger);font-weight:600;margin-right:12px">تسجيل الخروج</a>
         <a href="javascript:void(0)" onclick="app._switchUser()" style="color:var(--primary);font-weight:600;margin-right:8px">تبديل المستخدم</a>
       </div>
@@ -2062,8 +2061,9 @@ class App {
     const users = this._sharedUsers.length > 0
       ? this._sharedUsers
       : JSON.parse(localStorage.getItem('baraa_users') || '[]');
-    const roleLabels = { admin: '🛡️ مشرف', leader: '👨‍💼 قائد فريق', executor: '🧑‍💻 منفذ' };
+    const roleLabels = App.ROLE_LABELS;
     const allTeams = Object.values(CONFIG.teams).flat();
+    const allStages = Object.keys(CONFIG.stages);
 
     const sourceIcon = this._usersSource === 'sheet' ? '🌐' : '💾';
     const sourceLabel = this._usersSource === 'sheet' ? 'Google Sheet (موحّد مع التطبيق)' : 'محلي فقط';
@@ -2077,9 +2077,8 @@ class App {
           ${this._usersSource === 'local' ? '<br><span style="color:var(--warning)">⚠️ لتوحيد الدخول مع تطبيق iOS: أنشئ تبويب "users" في Google Sheet ثم حدّث GID في config.js</span>' : ''}
         </div>
         <div class="admin-notice">
-          <strong>المشرف:</strong> يرى كل شيء + لوحة التحكم &nbsp;|&nbsp;
-          <strong>قائد الفريق:</strong> يرى كل شيء ما عدا لوحة التحكم &nbsp;|&nbsp;
-          <strong>المنفذ:</strong> يرى النظرة العامة والبحث فقط
+          <strong>المشرف:</strong> صلاحيات كاملة لكل الصفحات والبيانات + لوحة التحكم &nbsp;|&nbsp;
+          <strong>المستشار:</strong> يرى بيانات فريقه أو مرحلته فقط، دون التحليلات والتنبيهات والسجلات ولوحة التحكم
         </div>
     `;
 
@@ -2097,7 +2096,7 @@ class App {
           <tr>
             <td style="font-weight:600">${u.name}</td>
             <td>${u.username}</td>
-            <td>${roleLabels[u.role] || u.role}</td>
+            <td>${roleLabels[u.role] || '<span style="color:var(--danger)">⛔️ دور ملغى</span>'}</td>
             <td>${u.team || '-'}</td>
             <td>
               <button class="admin-btn danger" style="padding:4px 10px;font-size:0.75rem" onclick="app._removeUser(${i})">حذف</button>
@@ -2131,15 +2130,19 @@ class App {
             <label>الدور</label>
             <select id="user-role" onchange="app._toggleTeamField()">
               <option value="admin">مشرف</option>
-              <option value="leader">قائد فريق</option>
-              <option value="executor">منفذ</option>
+              <option value="consultant">مستشار</option>
             </select>
           </div>
           <div class="admin-input-group" id="user-team-group" style="display:none">
-            <label>الفريق</label>
+            <label>نطاق المستشار (فريق أو مرحلة)</label>
             <select id="user-team">
-              <option value="">اختر الفريق</option>
-              ${allTeams.map(t => `<option value="${t}">${t}</option>`).join('')}
+              <option value="">اختر الفريق أو المرحلة</option>
+              <optgroup label="مرحلة كاملة">
+                ${allStages.map(s => `<option value="${s}">المرحلة ${s}</option>`).join('')}
+              </optgroup>
+              <optgroup label="فريق">
+                ${allTeams.map(t => `<option value="${t}">${t}</option>`).join('')}
+              </optgroup>
             </select>
           </div>
         </div>
@@ -2158,11 +2161,8 @@ class App {
     const allTeams = Object.entries(CONFIG.teams).flatMap(([stage, teams]) =>
       teams.map(t => ({ name: t, stage }))
     );
-    const user = this._currentUser;
-    // إذا كان المستخدم قائد فريق أو منفذ، نقيّد الفرق
-    const filteredTeams = user && (user.role === 'leader' || user.role === 'executor')
-      ? allTeams.filter(t => t.name === user.team)
-      : allTeams;
+    // للمستشار: CONFIG.teams مقيّدة أصلاً بنطاقه عبر _applyDataScope
+    const filteredTeams = allTeams;
 
     let html = `
       <div class="admin-section">
@@ -2693,7 +2693,7 @@ class App {
   _toggleTeamField() {
     const role = document.getElementById('user-role')?.value;
     const group = document.getElementById('user-team-group');
-    if (group) group.style.display = (role === 'leader' || role === 'executor') ? '' : 'none';
+    if (group) group.style.display = role === 'consultant' ? '' : 'none';
   }
 
   async _addUser() {
@@ -2707,8 +2707,8 @@ class App {
       this.showToast('يرجى ملء جميع الحقول المطلوبة');
       return;
     }
-    if ((role === 'leader' || role === 'executor') && !team) {
-      this.showToast('يرجى اختيار الفريق');
+    if (role === 'consultant' && !team) {
+      this.showToast('يرجى اختيار فريق المستشار أو مرحلته');
       return;
     }
 
@@ -2722,7 +2722,9 @@ class App {
     }
 
     const encodedPassword = btoa(password);
-    const newUser = { name, username, password: encodedPassword, role, team: team || null };
+    // المشرف بلا نطاق — صلاحياته كاملة
+    const scopedTeam = role === 'consultant' ? team : '';
+    const newUser = { name, username, password: encodedPassword, role, team: scopedTeam || null };
 
     // إرسال للشيت عبر Apps Script
     const scriptURL = CONFIG.sheets.users?.scriptURL;
@@ -2734,7 +2736,7 @@ class App {
         name,
         password: encodedPassword,
         role,
-        team: team || '',
+        team: scopedTeam || '',
       });
       // استخدام Image لتجنب مشاكل CORS مع Google Apps Script
       await this._callScript(`${scriptURL}?${params}`);
@@ -2794,12 +2796,18 @@ class App {
 
     const user = users.find(u => u.username === username && atob(u.password) === password);
 
-    if (user) {
+    if (user && !user.role) {
+      // الأدوار الملغاة (قائد فريق/منفذ) لا تُمنح دخولاً
+      this.showToast('صلاحية حسابك لم تعد معتمدة — تواصل مع المشرف');
+    } else if (user) {
       this._currentUser = { name: user.name, role: user.role, team: user.team, username: user.username };
       localStorage.setItem('baraa_user', JSON.stringify(this._currentUser));
       this._applyRoleRestrictions();
+      this._applyDataScope();
       this.showToast(`مرحباً ${user.name} (${this._usersSource === 'sheet' ? 'موحّد' : 'محلي'})`);
-      this.renderAdmin();
+      // المستشار لا يرى لوحة التحكم — ننقله للنظرة العامة
+      if (user.role === 'consultant') this.navigateTo('overview');
+      else this.renderAdmin();
     } else {
       this.showToast('اسم المستخدم أو كلمة المرور غير صحيحة');
     }
@@ -2808,8 +2816,9 @@ class App {
   _logout() {
     this._currentUser = null;
     localStorage.removeItem('baraa_user');
-    // إعادة إظهار جميع التبويبات
+    // إعادة إظهار جميع التبويبات واستعادة كامل البيانات
     document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
+    this._applyDataScope();
     this.showToast('تم تسجيل الخروج');
     this.renderAdmin();
   }
@@ -2826,27 +2835,63 @@ class App {
       return;
     }
 
-    if (user.role === 'executor') {
-      document.querySelectorAll('.nav-tab').forEach(t => {
-        const view = t.dataset.view;
-        if (!['overview', 'search'].includes(view)) {
-          t.style.display = 'none';
-        } else {
-          t.style.display = '';
-        }
-      });
-    } else if (user.role === 'leader') {
-      document.querySelectorAll('.nav-tab').forEach(t => {
-        const view = t.dataset.view;
-        if (view === 'admin') {
-          t.style.display = 'none';
-        } else {
-          t.style.display = '';
-        }
-      });
+    const blocked = user.role === 'consultant' ? App.CONSULTANT_BLOCKED_VIEWS : [];
+    document.querySelectorAll('.nav-tab').forEach(t => {
+      t.style.display = blocked.includes(t.dataset.view) ? 'none' : '';
+    });
+    // إن كانت الصفحة الحالية محجوبة ننتقل للنظرة العامة
+    if (blocked.includes(this.currentView)) this.navigateTo('overview');
+  }
+
+  /**
+   * نطاق بيانات المستشار: فريقه أو مرحلته المسجّلة في عمود الفريق بالشيت.
+   * يُقيَّد المصدر نفسه (بيانات المحرك + الفرق والمراحل) بدل كل صفحة على حدة،
+   * ويُعاد تطبيقه بعد كل جلب للبيانات، ويُستعاد الكامل عند الخروج أو لغير المستشار.
+   */
+  _applyDataScope() {
+    const ec = CONFIG.executionColumns, qc = CONFIG.qualityColumns;
+
+    // البيانات الكاملة: إن استُبدلت مصفوفة المحرك بجلب جديد فهي الكاملة، وإلا نستعيد المحفوظة
+    const s = this._scope || {};
+    const fullExec   = s.scopedExec && this.engine.executionData === s.scopedExec ? s.exec : this.engine.executionData;
+    const fullQual   = s.scopedQual && this.engine.qualityData === s.scopedQual ? s.qual : this.engine.qualityData;
+    const fullTeams  = s.scopedTeams && CONFIG.teams === s.scopedTeams ? s.teams : CONFIG.teams;
+    const fullStages = s.scopedStages && CONFIG.stages === s.scopedStages ? s.stages : CONFIG.stages;
+
+    this.engine.executionData = fullExec;
+    this.engine.qualityData = fullQual;
+    CONFIG.teams = fullTeams;
+    CONFIG.stages = fullStages;
+    this._scope = null;
+
+    const user = this._currentUser;
+    if (!user || user.role !== 'consultant' || !user.team) return;
+
+    // عمود الفريق يقبل اسم مرحلة ("المتوسطة") أو اسم فريق ("وهج")
+    let stage, teams;
+    if (fullTeams[user.team]) {
+      stage = user.team;
+      teams = fullTeams[user.team];
     } else {
-      document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
+      stage = Object.keys(fullTeams).find(st => (fullTeams[st] || []).includes(user.team));
+      teams = [user.team];
     }
+    // نطاق غير صالح → لا بيانات (الأحوط من إظهار كل شيء)
+    if (!stage) teams = [];
+
+    const scopedExec = fullExec.filter(r => teams.includes(r[ec.team]));
+    const scopedQual = fullQual.filter(r => teams.includes(r[qc.team]));
+    const scopedTeams = stage ? { [stage]: teams } : {};
+    const scopedStages = stage && fullStages[stage] ? { [stage]: fullStages[stage] } : {};
+
+    this.engine.executionData = scopedExec;
+    this.engine.qualityData = scopedQual;
+    CONFIG.teams = scopedTeams;
+    CONFIG.stages = scopedStages;
+    this._scope = {
+      exec: fullExec, qual: fullQual, teams: fullTeams, stages: fullStages,
+      scopedExec, scopedQual, scopedTeams, scopedStages,
+    };
   }
 
   // --- إدخال البيانات ---
@@ -2854,11 +2899,8 @@ class App {
     const stage = document.getElementById('entry-stage')?.value;
     const teamSelect = document.getElementById('entry-team');
     if (!teamSelect || !stage) return;
-    const teams = CONFIG.teams[stage] || [];
-    const user = this._currentUser;
-    const filteredTeams = user && (user.role === 'leader' || user.role === 'executor')
-      ? teams.filter(t => t === user.team)
-      : teams;
+    // للمستشار: CONFIG.teams مقيّدة أصلاً بنطاقه عبر _applyDataScope
+    const filteredTeams = CONFIG.teams[stage] || [];
     teamSelect.innerHTML = filteredTeams.map(t => `<option value="${t}">${t}</option>`).join('');
   }
 
