@@ -8,6 +8,18 @@ class App {
   /** الصفحات المحجوبة عن المستشار (السجلات غير موجودة في الويب؛ ولوحة التحكم للمشرف فقط) */
   static CONSULTANT_BLOCKED_VIEWS = ['analytics', 'alerts', 'admin'];
 
+  /** نطاق المستشار في عمود الفريق: مراحل و/أو فرق مفصولة بـ "|" (يقبل أيضاً الفاصلة العربية واللاتينية) */
+  static parseScope(raw) {
+    return String(raw || '').split(/[|،,]/).map(s => s.trim()).filter(Boolean);
+  }
+
+  /** وصف النطاق للعرض: "المرحلة المتوسطة، فريق سمو" */
+  static scopeLabel(raw) {
+    return App.parseScope(raw)
+      .map(it => (CONFIG.stages[it] || (App._scopeFullStages && App._scopeFullStages[it])) ? `المرحلة ${it}` : `فريق ${it}`)
+      .join('، ');
+  }
+
   constructor() {
     this.engine = new DataEngine();
     this.currentView = 'overview';
@@ -2004,7 +2016,7 @@ class App {
       `;
     }
     const roleLabels = App.ROLE_LABELS;
-    const scopeLabel = user.team ? (CONFIG.stages[user.team] ? `المرحلة ${user.team}` : `فريق ${user.team}`) : '';
+    const scopeLabel = App.scopeLabel(user.team);
     return `
       <div class="admin-notice" style="background:rgba(111,169,108,0.1);border-color:rgba(111,169,108,0.3);color:#3D7A62">
         👤 مرحباً <strong>${user.name}</strong> — ${roleLabels[user.role] || user.role}
@@ -2211,7 +2223,7 @@ class App {
         </div>
         <div class="admin-notice">
           <strong>المشرف:</strong> صلاحيات كاملة لكل الصفحات والبيانات + لوحة التحكم &nbsp;|&nbsp;
-          <strong>المستشار:</strong> يرى بيانات فريقه أو مرحلته فقط، دون التحليلات والتنبيهات والسجلات ولوحة التحكم
+          <strong>المستشار:</strong> يرى بيانات المراحل و/أو الفرق المحددة له فقط، دون التحليلات والتنبيهات والسجلات ولوحة التحكم
         </div>
     `;
 
@@ -2220,7 +2232,7 @@ class App {
       html += `
         <table class="admin-table">
           <thead>
-            <tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>الفريق</th><th>إجراء</th></tr>
+            <tr><th>الاسم</th><th>اسم المستخدم</th><th>الدور</th><th>النطاق</th><th>إجراء</th></tr>
           </thead>
           <tbody>
       `;
@@ -2230,7 +2242,7 @@ class App {
             <td style="font-weight:600">${u.name}</td>
             <td>${u.username}</td>
             <td>${roleLabels[u.role] || '<span style="color:var(--danger)">⛔️ دور ملغى</span>'}</td>
-            <td>${u.team || '-'}</td>
+            <td>${u.role === 'consultant' ? (App.scopeLabel(u.team) || '-') : 'الكل'}</td>
             <td>
               <button class="admin-btn danger" style="padding:4px 10px;font-size:0.75rem" onclick="app._removeUser(${i})">حذف</button>
             </td>
@@ -2266,17 +2278,14 @@ class App {
               <option value="consultant">مستشار</option>
             </select>
           </div>
-          <div class="admin-input-group" id="user-team-group" style="display:none">
-            <label>نطاق المستشار (فريق أو مرحلة)</label>
-            <select id="user-team">
-              <option value="">اختر الفريق أو المرحلة</option>
-              <optgroup label="مرحلة كاملة">
-                ${allStages.map(s => `<option value="${s}">المرحلة ${s}</option>`).join('')}
-              </optgroup>
-              <optgroup label="فريق">
-                ${allTeams.map(t => `<option value="${t}">${t}</option>`).join('')}
-              </optgroup>
-            </select>
+          <div class="admin-input-group" id="user-team-group" style="display:none;grid-column:1/-1">
+            <label>نطاق المستشار — اختر مرحلة أو أكثر و/أو فريقاً أو أكثر</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px 16px;padding:6px 0">
+              <span style="width:100%;font-size:0.8rem;color:var(--text-light)">المراحل (تشمل كل فرقها)</span>
+              ${allStages.map(s => `<label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer"><input type="checkbox" name="user-scope" value="${s}"> المرحلة ${s}</label>`).join('')}
+              <span style="width:100%;font-size:0.8rem;color:var(--text-light);margin-top:4px">الفرق</span>
+              ${allTeams.map(t => `<label style="display:inline-flex;gap:6px;align-items:center;font-weight:500;cursor:pointer"><input type="checkbox" name="user-scope" value="${t}"> ${t}</label>`).join('')}
+            </div>
           </div>
         </div>
         <div class="admin-actions">
@@ -2834,14 +2843,16 @@ class App {
     const username = document.getElementById('user-username')?.value.trim();
     const password = document.getElementById('user-password')?.value;
     const role = document.getElementById('user-role')?.value;
-    const team = document.getElementById('user-team')?.value;
+    // النطاق المتعدد يُحفظ في عمود الفريق مفصولاً بـ "|" (مثل "المتوسطة|سمو|عزم")
+    const scopeItems = [...document.querySelectorAll('input[name="user-scope"]:checked')].map(c => c.value);
+    const team = scopeItems.join('|');
 
     if (!name || !username || !password) {
       this.showToast('يرجى ملء جميع الحقول المطلوبة');
       return;
     }
-    if (role === 'consultant' && !team) {
-      this.showToast('يرجى اختيار فريق المستشار أو مرحلته');
+    if (role === 'consultant' && scopeItems.length === 0) {
+      this.showToast('يرجى اختيار مرحلة أو فريق واحد على الأقل للمستشار');
       return;
     }
 
@@ -2977,7 +2988,8 @@ class App {
   }
 
   /**
-   * نطاق بيانات المستشار: فريقه أو مرحلته المسجّلة في عمود الفريق بالشيت.
+   * نطاق بيانات المستشار: المراحل و/أو الفرق المسجّلة في عمود الفريق بالشيت (مفصولة بـ "|")،
+   * ويرى اتحادها: كل فرق المراحل المختارة + الفرق المختارة منفردةً.
    * يُقيَّد المصدر نفسه (بيانات المحرك + الفرق والمراحل) بدل كل صفحة على حدة،
    * ويُعاد تطبيقه بعد كل جلب للبيانات، ويُستعاد الكامل عند الخروج أو لغير المستشار.
    */
@@ -3000,22 +3012,27 @@ class App {
     const user = this._currentUser;
     if (!user || user.role !== 'consultant' || !user.team) return;
 
-    // عمود الفريق يقبل اسم مرحلة ("المتوسطة") أو اسم فريق ("وهج")
-    let stage, teams;
-    if (fullTeams[user.team]) {
-      stage = user.team;
-      teams = fullTeams[user.team];
-    } else {
-      stage = Object.keys(fullTeams).find(st => (fullTeams[st] || []).includes(user.team));
-      teams = [user.team];
-    }
-    // نطاق غير صالح → لا بيانات (الأحوط من إظهار كل شيء)
-    if (!stage) teams = [];
+    // الفرق المسموح بها: كل فرق المراحل المختارة + الفرق المختارة منفردةً (العناصر غير المعروفة تُهمل)
+    const allowed = new Set();
+    App.parseScope(user.team).forEach(item => {
+      if (fullTeams[item]) fullTeams[item].forEach(t => allowed.add(t));
+      else if (Object.values(fullTeams).some(ts => (ts || []).includes(item))) allowed.add(item);
+    });
+    // نطاق غير صالح كلياً → لا بيانات (الأحوط من إظهار كل شيء)
 
-    const scopedExec = fullExec.filter(r => teams.includes(r[ec.team]));
-    const scopedQual = fullQual.filter(r => teams.includes(r[qc.team]));
-    const scopedTeams = stage ? { [stage]: teams } : {};
-    const scopedStages = stage && fullStages[stage] ? { [stage]: fullStages[stage] } : {};
+    const scopedExec = fullExec.filter(r => allowed.has(r[ec.team]));
+    const scopedQual = fullQual.filter(r => allowed.has(r[qc.team]));
+    // المراحل الظاهرة: التي تضم فريقاً واحداً على الأقل من النطاق، بفرقه المسموحة فقط
+    const scopedTeams = {}, scopedStages = {};
+    Object.keys(fullTeams).forEach(st => {
+      const ts = (fullTeams[st] || []).filter(t => allowed.has(t));
+      if (ts.length) {
+        scopedTeams[st] = ts;
+        if (fullStages[st]) scopedStages[st] = fullStages[st];
+      }
+    });
+    // ليبقى وصف النطاق صحيحاً ("المرحلة …") بعد تقييد CONFIG.stages
+    App._scopeFullStages = fullStages;
 
     this.engine.executionData = scopedExec;
     this.engine.qualityData = scopedQual;
