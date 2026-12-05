@@ -2,8 +2,10 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>مشروع بارع بجمعية الراحين</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0E5550">
+  <title>مشروع بارع بجمعية الرياحين</title>
 
   <!-- الخطوط -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -21,8 +23,10 @@
 </head>
 <body>
 
+  <a href="#main-content" class="skip-link">تخطَّ إلى المحتوى</a>
+
   <!-- شاشة التحميل -->
-  <div id="loading-overlay" class="loading-overlay">
+  <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
     <div class="loading-spinner"></div>
     <div class="loading-text">جارٍ تحميل البيانات...</div>
   </div>
@@ -34,26 +38,27 @@
         <img src="logo.svg" alt="شعار بارع" class="logo-img">
       </div>
       <div class="header-title">
-        <h1>مشروع بارع بجمعية الراحين</h1>
+        <h1>مشروع بارع بجمعية الرياحين</h1>
         <p>منصة متابعة إنجاز البطاقات وجودة التنفيذ</p>
       </div>
     </div>
     <div class="header-actions">
       <!-- زر الفلتر + لوحته -->
       <div class="filter-wrapper">
-        <button class="btn-filter" id="btn-filter" onclick="app.toggleFilter()">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+        <button type="button" class="btn-filter" id="btn-filter" onclick="app.toggleFilter()"
+                aria-haspopup="dialog" aria-expanded="false" aria-controls="filter-panel">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
           تصفية
           <span id="filter-badge" class="filter-badge hidden"></span>
         </button>
 
-        <div id="filter-panel" class="filter-panel hidden">
+        <div id="filter-panel" class="filter-panel hidden" role="dialog" aria-label="تصفية البيانات">
           <!-- الفصول -->
           <div class="fp-section">
             <div class="fp-title">الفصل الدراسي</div>
             <div class="fp-shortcuts">
-              <button class="fp-shortcut" onclick="app.selectCurrentSemester()">الفصل الحالي</button>
-              <button class="fp-shortcut" onclick="app.clearSemesters()">جميع الفصول</button>
+              <button type="button" class="fp-shortcut" onclick="app.selectCurrentSemester()">الفصل الحالي</button>
+              <button type="button" class="fp-shortcut" onclick="app.clearSemesters()">جميع الفصول</button>
             </div>
             <div id="semester-checks" class="fp-checks"></div>
           </div>
@@ -78,56 +83,56 @@
 
           <!-- أزرار الإجراءات -->
           <div class="fp-actions">
-            <button class="fp-apply" onclick="app.applyFilter()">تطبيق</button>
-            <button class="fp-reset"  onclick="app.resetFilter()">إعادة تعيين</button>
+            <button type="button" class="fp-apply" onclick="app.applyFilter()">تطبيق</button>
+            <button type="button" class="fp-reset"  onclick="app.resetFilter()">إعادة تعيين</button>
           </div>
         </div>
       </div>
 
-      <button class="btn-export" onclick="app.exportPDF()">
-        <span>📄</span> تصدير PDF
+      <button type="button" class="btn-export" onclick="app.exportPDF()">
+        <span aria-hidden="true">📄</span> تصدير PDF
       </button>
-      <button class="btn-refresh" onclick="app.refresh()">
-        <span class="refresh-icon">↺</span>
+      <button type="button" class="btn-refresh" onclick="app.refresh()" aria-label="تحديث البيانات">
+        <span class="refresh-icon" aria-hidden="true">↺</span>
         تحديث
       </button>
-      <span id="last-update" class="last-update"></span>
+      <span id="last-update" class="last-update" aria-live="polite"></span>
     </div>
   </header>
 
   <!-- شريط التنقل -->
-  <nav class="nav-tabs">
-    <div class="nav-tab active" data-view="overview">
-      <span>📊</span> النظرة العامة
-    </div>
-    <div class="nav-tab" data-view="stages">
-      <span>🏫</span> المراحل
-    </div>
-    <div class="nav-tab" data-view="teams">
-      <span>👥</span> الفرق
-    </div>
-    <div class="nav-tab" data-view="quality">
-      <span>⭐</span> الجودة
-    </div>
-    <div class="nav-tab" data-view="analytics">
-      <span>📈</span> التحليلات
-    </div>
-    <div class="nav-tab" data-view="comparison">
-      <span>🔄</span> المقارنة
-    </div>
-    <div class="nav-tab" data-view="search">
-      <span>🔍</span> البحث
-    </div>
-    <div class="nav-tab" data-view="alerts">
-      <span>🔔</span> التنبيهات
-    </div>
-    <div class="nav-tab" data-view="admin">
-      <span>⚙️</span> لوحة التحكم
-    </div>
+  <nav class="nav-tabs" role="tablist" aria-label="أقسام المنصة">
+    <button type="button" role="tab" class="nav-tab active" data-view="overview" aria-selected="true">
+      <span aria-hidden="true">📊</span> النظرة العامة
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="stages" aria-selected="false">
+      <span aria-hidden="true">🏫</span> المراحل
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="teams" aria-selected="false">
+      <span aria-hidden="true">👥</span> الفرق
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="quality" aria-selected="false">
+      <span aria-hidden="true">⭐</span> الجودة
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="analytics" aria-selected="false">
+      <span aria-hidden="true">📈</span> التحليلات
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="comparison" aria-selected="false">
+      <span aria-hidden="true">🔄</span> المقارنة
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="search" aria-selected="false">
+      <span aria-hidden="true">🔍</span> البحث
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="alerts" aria-selected="false">
+      <span aria-hidden="true">🔔</span> التنبيهات
+    </button>
+    <button type="button" role="tab" class="nav-tab" data-view="admin" aria-selected="false">
+      <span aria-hidden="true">⚙️</span> لوحة التحكم
+    </button>
   </nav>
 
   <!-- المحتوى الرئيسي -->
-  <main class="main-content">
+  <main id="main-content" class="main-content" tabindex="-1">
     <!-- النظرة العامة -->
     <div id="view-overview" class="view active"></div>
 
@@ -160,7 +165,7 @@
   </main>
 
   <!-- إشعار -->
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <!-- السكربتات -->
   <script src="config.js"></script>

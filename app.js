@@ -37,6 +37,7 @@ class App {
   async init() {
     // الرسوم تملأ غلاف .chart-canvas ذا الارتفاع الثابت بدل نسبة 2:1 (كانت تُمطّ وتتشوّش)
     if (window.Chart) Chart.defaults.maintainAspectRatio = false;
+    this._applyChartTheme();
     this.showLoading(true);
     this._loadAdminSettings();
     try {
@@ -92,13 +93,24 @@ class App {
       this._applyDataScope();
 
       this.buildFilterUI();
-      this.renderCurrentView();
+      const fromHash = this._parseHash();
+      if (fromHash && this._canAccess(fromHash.view)) this.navigateTo(fromHash.view, fromHash.params, { scroll: false });
+      else this.renderCurrentView();
       this.setupAutoRefresh();
       this.updateLastFetchTime();
       this.showToast('تم تحميل البيانات بنجاح');
     } catch (err) {
       console.error(err);
       this.showToast('خطأ في تحميل البيانات - تحقق من الاتصال');
+      // بدل صفحة فارغة: حالة واضحة مع زر إعادة المحاولة
+      const view = document.getElementById(`view-${this.currentView}`);
+      if (view) view.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📡</div>
+          <div class="empty-text">تعذّر تحميل البيانات</div>
+          <div class="empty-sub">تحقق من اتصالك بالإنترنت ثم أعد المحاولة</div>
+          <button type="button" class="admin-btn primary" onclick="location.reload()">↺ إعادة المحاولة</button>
+        </div>`;
     } finally {
       this.showLoading(false);
     }
@@ -187,23 +199,128 @@ class App {
         this.navigateTo(view);
       });
     });
+
+    // أزرار الرجوع/التقدّم في المتصفح تتنقّل بين الصفحات
+    window.addEventListener('popstate', () => {
+      const target = this._parseHash() || { view: 'overview', params: {} };
+      if (this._canAccess(target.view)) this.navigateTo(target.view, target.params);
+    });
+
+    // شريط التنقل يلتصق أسفل الشريط العلوي بارتفاعه الفعلي (يتغيّر حين تلتف الأزرار لسطر ثانٍ)
+    const header = document.querySelector('.header');
+    if (header && window.ResizeObserver) {
+      new ResizeObserver(() => {
+        document.documentElement.style.setProperty('--header-h', `${header.offsetHeight}px`);
+      }).observe(header);
+    }
+
+    // Escape يغلق لوحة الفلتر
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !document.getElementById('filter-panel')?.classList.contains('hidden')) {
+        this._closeFilterPanel();
+        document.getElementById('btn-filter')?.focus();
+      }
+    });
+
+    // البطاقات والروابط المولَّدة بـ onclick (div/a بلا href) تصبح قابلة للوصول بلوحة المفاتيح
+    const main = document.getElementById('main-content');
+    if (main) {
+      const enhance = () => {
+        main.querySelectorAll('[onclick]:not(button):not(input):not(select):not(textarea):not(label):not(a[href]):not([tabindex])')
+          .forEach(el => { el.tabIndex = 0; if (!el.getAttribute('role')) el.setAttribute('role', 'button'); });
+      };
+      new MutationObserver(enhance).observe(main, { childList: true, subtree: true });
+      main.addEventListener('keydown', (e) => {
+        const el = e.target;
+        if ((e.key === 'Enter' || e.key === ' ') && el.getAttribute?.('role') === 'button' && el.tagName !== 'BUTTON') {
+          e.preventDefault();
+          el.click();
+        }
+      });
+    }
+
+    // مزامنة ألوان الرسوم عند تبديل نظام المستخدم بين الداكن والنهاري
+    window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => {
+      this._applyChartTheme();
+      this.renderCurrentView();
+    });
   }
 
-  navigateTo(view, params = {}) {
+  /** هل يحق للمستخدم الحالي فتح هذه الصفحة؟ */
+  _canAccess(view) {
+    return !(this._currentUser && this._currentUser.role === 'consultant'
+      && App.CONSULTANT_BLOCKED_VIEWS.includes(view));
+  }
+
+  /** الرابط المقابل لصفحة: #teams ، #stages/<مرحلة> ، #team-detail/<فريق> */
+  _hashFor(view, params = {}) {
+    const arg = params.team ?? params.stage;
+    return `#${view}${arg ? '/' + encodeURIComponent(arg) : ''}`;
+  }
+
+  _parseHash() {
+    const raw = location.hash.slice(1);
+    if (!raw) return null;
+    const [view, arg] = raw.split('/');
+    if (!document.getElementById(`view-${view}`)) return null;
+    const value = arg ? decodeURIComponent(arg) : undefined;
+    if (view === 'team-detail') return value ? { view, params: { team: value } } : null;
+    if (view === 'stages' && value) return { view, params: { stage: value } };
+    return { view, params: {} };
+  }
+
+  /** ألوان Chart.js الافتراضية (نص رمادي وشبكة سوداء) لا تُقرأ على الخلفية الداكنة — نأخذها من متغيرات الهوية */
+  _applyChartTheme() {
+    if (!window.Chart) return;
+    const css = getComputedStyle(document.documentElement);
+    const v = name => css.getPropertyValue(name).trim();
+    Chart.defaults.color = v('--text-light');
+    Chart.defaults.borderColor = v('--border');
+    Chart.defaults.font.family = "'Tajawal', 'Segoe UI', sans-serif";
+    Object.assign(Chart.defaults.plugins.tooltip, {
+      rtl: true,
+      textDirection: 'rtl',
+      backgroundColor: v('--bg-elevated'),
+      titleColor: v('--text-strong'),
+      bodyColor: v('--text'),
+      borderColor: v('--border-strong'),
+      borderWidth: 1,
+      padding: 10,
+      cornerRadius: 10,
+      titleFont: { weight: '800' },
+    });
+    Object.assign(Chart.defaults.plugins.legend, { rtl: true, textDirection: 'rtl' });
+    Chart.defaults.plugins.legend.labels.usePointStyle = true;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) Chart.defaults.animation = false;
+  }
+
+  navigateTo(view, params = {}, { scroll = true } = {}) {
     // فحص الصلاحيات: المشرف يرى كل شيء؛ المستشار محجوب عنه التحليلات والتنبيهات ولوحة التحكم
-    if (this._currentUser && this._currentUser.role === 'consultant'
-        && App.CONSULTANT_BLOCKED_VIEWS.includes(view)) {
+    if (!this._canAccess(view)) {
       this.showToast(view === 'admin' ? 'لوحة التحكم متاحة للمشرف فقط' : 'ليس لديك صلاحية الوصول لهذا القسم');
       return;
     }
 
+    const viewChanged = view !== this.currentView;
     this.currentView = view;
     this.viewParams = params;
 
+    // حفظ الصفحة في الرابط: يبقى المستخدم فيها عند إعادة التحميل ويعمل زر الرجوع
+    const hash = this._hashFor(view, params);
+    if (location.hash !== hash) history.pushState(null, '', hash);
+
     // تحديث التبويبات
-    document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.nav-tab').forEach(t => {
+      t.classList.remove('active');
+      t.setAttribute('aria-selected', 'false');
+    });
     const activeTab = document.querySelector(`.nav-tab[data-view="${view}"]`);
-    if (activeTab) activeTab.classList.add('active');
+    if (activeTab) {
+      activeTab.classList.add('active');
+      activeTab.setAttribute('aria-selected', 'true');
+      // على الجوال: إظهار التبويب النشط داخل الشريط القابل للتمرير
+      activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
 
     // إخفاء جميع العروض
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
@@ -211,6 +328,7 @@ class App {
     if (activeView) activeView.classList.add('active');
 
     this.renderCurrentView();
+    if (scroll && viewChanged) window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   renderCurrentView() {
@@ -1044,7 +1162,10 @@ class App {
     container.classList.add('active');
 
     // إزالة active من التبويبات
-    document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.nav-tab').forEach(t => {
+      t.classList.remove('active');
+      t.setAttribute('aria-selected', 'false');
+    });
   }
 
   // ==================== واجهة الفلتر ====================
@@ -1074,25 +1195,28 @@ class App {
     if (!panel) return;
     const isOpen = !panel.classList.contains('hidden');
     if (isOpen) {
-      panel.classList.add('hidden');
-      if (this._closeFilterHandler) {
-        document.removeEventListener('click', this._closeFilterHandler);
-        this._closeFilterHandler = null;
-      }
+      this._closeFilterPanel();
     } else {
       this.syncFilterUI();
       panel.classList.remove('hidden');
+      document.getElementById('btn-filter')?.setAttribute('aria-expanded', 'true');
       setTimeout(() => {
         this._closeFilterHandler = (e) => {
           const btn = document.getElementById('btn-filter');
-          if (!panel.contains(e.target) && !btn?.contains(e.target)) {
-            panel.classList.add('hidden');
-            document.removeEventListener('click', this._closeFilterHandler);
-            this._closeFilterHandler = null;
-          }
+          if (!panel.contains(e.target) && !btn?.contains(e.target)) this._closeFilterPanel();
         };
         document.addEventListener('click', this._closeFilterHandler);
       }, 0);
+    }
+  }
+
+  /** إغلاق لوحة الفلتر وإزالة مستمع النقر خارجها */
+  _closeFilterPanel() {
+    document.getElementById('filter-panel')?.classList.add('hidden');
+    document.getElementById('btn-filter')?.setAttribute('aria-expanded', 'false');
+    if (this._closeFilterHandler) {
+      document.removeEventListener('click', this._closeFilterHandler);
+      this._closeFilterHandler = null;
     }
   }
 
@@ -1166,8 +1290,9 @@ class App {
     }
 
     this.updateFilterBadge();
-    document.getElementById('filter-panel')?.classList.add('hidden');
+    this._closeFilterPanel();
     this.renderCurrentView();
+    this.showToast('تم تطبيق التصفية');
   }
 
   /** إعادة تعيين الفلتر إلى الفصل الحالي */
@@ -1178,7 +1303,7 @@ class App {
     this.dateTo   = null;
     this.syncFilterUI();
     this.updateFilterBadge();
-    document.getElementById('filter-panel')?.classList.add('hidden');
+    this._closeFilterPanel();
     this.renderCurrentView();
   }
 
@@ -1193,12 +1318,14 @@ class App {
     } else {
       badge.classList.add('hidden');
     }
+    document.getElementById('btn-filter')?.setAttribute('aria-label', count > 0 ? `تصفية (${count} نشطة)` : 'تصفية');
   }
 
   // ==================== أدوات مساعدة ====================
 
   async refresh() {
     const btn = document.querySelector('.btn-refresh');
+    if (btn?.classList.contains('loading')) return; // تحديث جارٍ بالفعل
     if (btn) btn.classList.add('loading');
 
     try {
@@ -1243,12 +1370,17 @@ class App {
     }
   }
 
-  showToast(message) {
+  showToast(message, type) {
     const toast = document.getElementById('toast');
     if (!toast) return;
+    const isError = type ? type === 'error'
+      : /خطأ|تعذّر|تعذر|فشل [1-9]|فشل(?! \d)|غير صحيحة|ليس لديك|غير متوفرة|لم تعد معتمدة|متاحة للمشرف فقط/.test(message);
     toast.textContent = message;
+    toast.classList.toggle('error', isError);
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3000);
+    clearTimeout(this._toastTimer);
+    // رسائل الخطأ تبقى وقتاً أطول لقراءتها
+    this._toastTimer = setTimeout(() => toast.classList.remove('show'), isError ? 5000 : 3000);
   }
 
   /** تحويل قيمة input[type=date] "YYYY-MM-DD" إلى Date بالتوقيت المحلي (لا UTC) */
@@ -1986,7 +2118,8 @@ class App {
       const isCurrent = sem.id === curSem;
       const isDup = duplicates.includes(idx);
       const isBad = corrupted.includes(idx);
-      const rowStyle = isCurrent ? 'background:#e8f5e9' : (isBad ? 'background:#ffe6e6' : (isDup ? 'background:#fff8e1' : ''));
+      // ألوان شفافة تعمل في الوضعين (الألوان الفاتحة السابقة كانت تخفي النص الفاتح في الوضع الداكن)
+      const rowStyle = isCurrent ? 'background:rgba(0,212,184,0.12)' : (isBad ? 'background:rgba(255,107,157,0.14)' : (isDup ? 'background:rgba(255,181,71,0.14)' : ''));
       html += `
         <tr${rowStyle ? ` style="${rowStyle}"` : ''}>
           <td style="font-weight:600">${sem.label || '-'}</td>

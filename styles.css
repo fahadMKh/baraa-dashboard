@@ -66,6 +66,11 @@
   --radius-sm: 12px;
   --radius-pill: 999px;
   --transition: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  --focus-color: var(--pulse-mint);
+  --header-h: 76px;
+
+  /* يجعل حقول التاريخ والقوائم المنسدلة وأشرطة التمرير الأصلية داكنة أيضاً */
+  color-scheme: dark;
 }
 
 /* الوضع النهاري — يفعّل تلقائياً مع نظام المستخدم */
@@ -89,6 +94,8 @@
 
     --shadow:        0 4px 16px rgba(14, 85, 80, 0.10);
     --shadow-hover:  0 12px 32px rgba(14, 85, 80, 0.16);
+    --focus-color: #0B8F7E;
+    color-scheme: light;
   }
 }
 
@@ -103,7 +110,52 @@ html, body {
   line-height: 1.6;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
+
+/* ==================== الوصولية والتركيز ==================== */
+:focus:not(:focus-visible) { outline: none; }
+/* الإطار يتبع شكل العنصر (حبّة/بطاقة) دون تغيير حوافّه */
+:focus-visible {
+  outline: 2px solid var(--focus-color);
+  outline-offset: 2px;
+}
+/* العناصر القابلة للنقر المولَّدة ديناميكياً (بطاقات/روابط بلا href) */
+[role="button"] { cursor: pointer; }
+
+.skip-link {
+  position: absolute;
+  top: -60px;
+  right: 16px;
+  z-index: 10002;
+  padding: 10px 18px;
+  border-radius: var(--radius-pill);
+  background: var(--pulse-teal);
+  color: var(--pulse-deep);
+  font-weight: 800;
+  text-decoration: none;
+  transition: top var(--transition);
+}
+.skip-link:focus { top: 12px; }
+
+.stat-value, .card-stat .val, .comp-val, .alert-count, .proj-date,
+.data-table td, .admin-table td, .progress-label, .last-update {
+  font-variant-numeric: tabular-nums;
+}
+
+/* أشرطة تمرير متناسقة مع الهوية */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: rgba(0, 212, 184, 0.45); }
+
+::selection { background: rgba(0, 212, 184, 0.35); color: var(--text-strong); }
 
 /* خلفية محيطية (Pulse Background) — تدرّج علوي + بقعة ضوء + خطوط نيون */
 body::before {
@@ -153,8 +205,9 @@ body::after {
     rgba(0, 0, 0, 0.30);
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
-  color: var(--text-strong);
+  color: #FFFFFF;
   padding: 16px 32px;
+  padding-top: max(16px, env(safe-area-inset-top));
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -169,7 +222,7 @@ body::after {
 @media (prefers-color-scheme: light) {
   .header {
     background:
-      linear-gradient(135deg, rgba(14, 85, 80, 0.95) 0%, rgba(0, 184, 212, 0.85) 50%, rgba(0, 212, 184, 0.85) 100%);
+      linear-gradient(135deg, #0E5550 0%, #0B7A72 55%, #0A8A96 100%);
     backdrop-filter: blur(20px);
   }
 }
@@ -215,10 +268,11 @@ body::after {
   flex-wrap: wrap;
 }
 
-.header-actions select,
-.header-actions button {
+.header-actions > button,
+.header-actions .btn-filter {
+  min-height: 38px;
   background: rgba(255, 255, 255, 0.14);
-  color: var(--text-strong);
+  color: #FFFFFF;
   border: 1px solid rgba(255, 255, 255, 0.22);
   padding: 8px 14px;
   border-radius: var(--radius-pill);
@@ -230,14 +284,25 @@ body::after {
   backdrop-filter: blur(8px);
 }
 
-.header-actions select option { color: #1F2937; background: white; }
-
-.header-actions select:hover,
-.header-actions button:hover {
+.header-actions > button:hover,
+.header-actions .btn-filter:hover {
   background: rgba(255, 255, 255, 0.24);
   border-color: rgba(255, 255, 255, 0.35);
   transform: translateY(-1px);
 }
+
+.header-actions > button:active,
+.header-actions .btn-filter:active { transform: translateY(0) scale(0.97); }
+
+.header-actions .btn-filter[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.30);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.header-actions > :focus-visible,
+.header-actions .btn-filter:focus-visible { outline-color: #FFFFFF; }
+
+.btn-refresh.loading { pointer-events: none; opacity: 0.75; }
 
 .btn-refresh {
   display: inline-flex;
@@ -263,12 +328,20 @@ body::after {
   overflow-x: auto;
   border-bottom: 1px solid var(--border);
   position: sticky;
-  top: 76px;
+  top: var(--header-h);
   z-index: 90;
   backdrop-filter: blur(20px);
+  scrollbar-width: none;
+  scroll-behavior: smooth;
 }
 
+.nav-tabs::-webkit-scrollbar { display: none; }
+
 .nav-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
   padding: 14px 18px;
   cursor: pointer;
   font-weight: 700;
@@ -287,8 +360,14 @@ body::after {
   color: var(--pulse-mint);
 }
 
+.nav-tab:focus-visible { outline-offset: -4px; border-radius: var(--radius-sm); }
+
 .nav-tab.active {
   color: var(--pulse-mint);
+}
+
+@media (prefers-color-scheme: light) {
+  .nav-tab:hover, .nav-tab.active { color: var(--pulse-deep); }
 }
 
 .nav-tab.active::before {
@@ -318,7 +397,14 @@ body::after {
 }
 
 .view { display: none; }
-.view.active { display: block; }
+.view.active { display: block; animation: viewIn 0.28s cubic-bezier(0.4, 0, 0.2, 1); }
+
+@keyframes viewIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.main-content:focus { outline: none; }
 
 /* ==================== البطاقات الإحصائية (Hero KPI) ==================== */
 .stats-grid {
@@ -444,7 +530,7 @@ body::after {
   -webkit-backdrop-filter: blur(18px);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  overflow: hidden;
+  overflow-x: auto;
   margin-bottom: 24px;
   border: 1px solid var(--card-border);
 }
@@ -489,9 +575,14 @@ body::after {
   color: var(--text);
 }
 
+.data-table tbody tr:nth-child(even) td { background: var(--row-stripe); }
+.data-table tbody tr:last-child td { border-bottom: none; }
+
 .data-table tr:hover td {
   background: var(--row-hover);
 }
+
+.data-table .clickable:focus-visible { outline-offset: -3px; }
 
 .data-table .clickable {
   cursor: pointer;
@@ -531,6 +622,9 @@ body::after {
   transform: translateY(-3px);
   border-color: rgba(0, 212, 184, 0.3);
 }
+
+.info-card:active { transform: translateY(-1px) scale(0.995); }
+
 
 .info-card .card-header {
   display: flex;
@@ -699,6 +793,8 @@ body::after {
 .empty-state .empty-icon { font-size: 3rem; margin-bottom: 16px; opacity: 0.5; }
 
 .empty-state .empty-text { font-size: 1rem; }
+.empty-state .empty-sub { font-size: 0.86rem; color: var(--text-faint); margin-top: 6px; }
+.empty-state .admin-btn { margin-top: 18px; }
 
 /* ==================== رؤوس الأقسام ==================== */
 .section-header {
@@ -725,6 +821,7 @@ body::after {
 }
 
 .breadcrumb a {
+  cursor: pointer;
   color: var(--pulse-mint);
   text-decoration: none;
   font-weight: 700;
@@ -738,7 +835,7 @@ body::after {
 .loading-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(10, 14, 20, 0.92);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(8px);
   display: flex;
   flex-direction: column;
@@ -781,11 +878,36 @@ body::after {
   font-weight: 700;
   font-size: 0.9rem;
   z-index: 10000;
-  transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s;
   max-width: 90vw;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0;
+  bottom: max(28px, env(safe-area-inset-bottom));
 }
 
-.toast.show { transform: translateX(-50%) translateY(0); }
+.toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
+
+.toast::before {
+  content: "✓";
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.8rem;
+  font-weight: 800;
+  background: var(--grad-teal);
+  color: var(--pulse-deep);
+}
+
+.toast.error {
+  border-color: rgba(255, 123, 92, 0.45);
+  box-shadow: var(--shadow-hover), 0 0 24px rgba(255, 123, 92, 0.3);
+}
+.toast.error::before { content: "!"; background: var(--grad-amber); color: #fff; }
 
 /* ==================== أزرار التصدير ==================== */
 .btn-export {
@@ -795,7 +917,7 @@ body::after {
   padding: 8px 14px;
   border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.18);
-  color: var(--text-strong);
+  color: #FFFFFF;
   border: 1px solid rgba(255, 255, 255, 0.25);
   font-family: inherit;
   font-size: 0.82rem;
@@ -820,7 +942,7 @@ body::after {
   padding: 8px 14px;
   border-radius: var(--radius-pill);
   background: rgba(255, 255, 255, 0.18);
-  color: var(--text-strong);
+  color: #FFFFFF;
   border: 1px solid rgba(255, 255, 255, 0.25);
   font-family: inherit;
   font-size: 0.82rem;
@@ -856,6 +978,15 @@ body::after {
   padding: 16px;
   z-index: 200;
   backdrop-filter: blur(20px);
+  color: var(--text);
+  max-height: calc(100vh - var(--header-h) - 24px);
+  overflow-y: auto;
+  animation: popIn 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
 }
 
 .filter-panel.hidden { display: none; }
@@ -1719,13 +1850,21 @@ body::after {
   .header-title h1 { font-size: 1.15rem; }
   .header-title p { display: none; }
   .header-actions { gap: 6px; }
-  .header-actions select,
-  .header-actions button,
+  .header-actions > button,
   .btn-export,
   .btn-filter,
   .btn-refresh { padding: 6px 10px; font-size: 0.76rem; }
 
-  .nav-tabs { padding: 0 12px; top: 64px; }
+  .logo-img { height: 34px; }
+  .logo-badge { padding: 4px 8px; border-radius: 12px; }
+  .header-logo { gap: 10px; min-width: 0; }
+
+  .nav-tabs {
+    padding: 0 12px;
+    /* تلميح بصري بأن الشريط قابل للتمرير */
+    -webkit-mask-image: linear-gradient(to left, transparent 0, #000 16px, #000 calc(100% - 24px), transparent 100%);
+            mask-image: linear-gradient(to left, transparent 0, #000 16px, #000 calc(100% - 24px), transparent 100%);
+  }
   .nav-tab { padding: 12px 12px; font-size: 0.82rem; }
 
   .main-content { padding: 16px; }
@@ -1742,10 +1881,49 @@ body::after {
   .data-table th, .data-table td { padding: 8px 10px; }
 
   .heatmap-body { --hm-cell: 16px; --hm-gap: 3px; }
+  .heatmap-container { overflow-x: auto; }
+
+  .section-header { flex-wrap: wrap; gap: 10px; }
+  .search-row { flex-wrap: wrap; }
+}
+
+@media (max-width: 480px) {
+  .header-actions { width: 100%; }
+  .last-update { flex-basis: 100%; }
+  .stat-card .stat-value { font-size: 1.3rem; }
+  .info-card .card-stats { gap: 8px; }
+  .info-card .card-stat .val { font-size: 1.1rem; }
+  .toast { width: calc(100vw - 32px); }
+}
+
+@media (max-width: 360px) {
+  .stats-grid { grid-template-columns: 1fr; }
+}
+
+/* الوضع النهاري: النعناعي الفاتح غير مقروء على الأبيض — نستبدله بالتركوازي الداكن */
+@media (prefers-color-scheme: light) {
+  .data-table .clickable, .breadcrumb a, .fp-shortcut, .recent-tag, .admin-tag,
+  .loading-text, .admin-btn.outline:hover, .projection-card .proj-date,
+  .projection-card.completed .proj-date { color: var(--pulse-deep); }
+  .comp-arrow.up { color: #0B8F7E; filter: none; }
+  .sub-tab.active { color: var(--pulse-deep); }
+}
+
+/* احترام تفضيل تقليل الحركة */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 @media print {
-  .header-actions, .nav-tabs, .btn-refresh, .btn-export, .btn-filter, .filter-wrapper { display: none !important; }
+  .header-actions, .nav-tabs, .btn-refresh, .btn-export, .btn-filter, .filter-wrapper,
+  .toast, .loading-overlay, .skip-link { display: none !important; }
+  .header { position: static; box-shadow: none; }
+  .data-table-wrapper { overflow: visible; }
   body::before, body::after { display: none; }
   body { background: white; color: black; }
   .stat-card, .info-card, .chart-container { background: white; box-shadow: none; border: 1px solid #ddd; }
