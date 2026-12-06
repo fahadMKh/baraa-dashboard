@@ -29,6 +29,8 @@ class App {
     this.teamSearch = '';
     this.charts = {};
     this._closeFilterHandler = null;
+    // فلتر المراحل والفرق — فارغ = كل الفرق المسموح بها (اختيار المرحلة = كل فرقها)
+    this.selectedTeams = new Set();
     // نظام الصلاحيات
     this._currentUser = JSON.parse(localStorage.getItem('baraa_user') || 'null');
     this._adminTab = 'targets'; // targets | teams | semesters | roles | dataentry | backup
@@ -314,8 +316,11 @@ class App {
     }
 
     const viewChanged = view !== this.currentView;
+    const adminToggled = (view === 'admin') !== (this.currentView === 'admin');
     this.currentView = view;
     this.viewParams = params;
+    // لوحة التحكم تعمل على الإعدادات الكاملة دون فلتر الفرق — يُعاد تطبيق النطاق عند دخولها/مغادرتها
+    if (adminToggled && this.selectedTeams.size) this._applyDataScope();
 
     // حفظ الصفحة في الرابط: يبقى المستخدم فيها عند إعادة التحميل ويعمل زر الرجوع
     const hash = this._hashFor(view, params);
@@ -1198,7 +1203,112 @@ class App {
       `;
       checks.appendChild(label);
     });
+    this._buildTeamChecks();
     this.updateFilterBadge();
+  }
+
+  /**
+   * خانات المراحل والفرق في لوحة الفلتر — حسب صلاحية المستخدم فقط (المستشار يرى نطاقه).
+   * خانة المرحلة تحدد/تلغي كل فرقها، وتظهر "جزئية" إن اختير بعض فرقها.
+   */
+  _buildTeamChecks() {
+    const box = document.getElementById('team-checks');
+    if (!box) return;
+    const roleMap = this._roleTeamsMap();
+    box.innerHTML = Object.entries(roleMap).map(([stage, teams]) => {
+      const label = (this._fullStages()[stage]?.label) || `المرحلة ${stage}`;
+      return `
+        <label class="fp-check-item" style="font-weight:700">
+          <input type="checkbox" data-stage="${stage}" onchange="app._toggleStageCheck('${stage}', this.checked)">
+          <span>${label}</span>
+        </label>
+        ${teams.map(t => `
+          <label class="fp-check-item" style="padding-inline-start:22px">
+            <input type="checkbox" data-team="${t}" data-team-stage="${stage}" onchange="app._syncStageCheck('${stage}')">
+            <span>${t}</span>
+          </label>`).join('')}
+      `;
+    }).join('');
+    this._syncTeamChecks();
+  }
+
+  /** مزامنة خانات الفرق مع الفلتر الحالي */
+  _syncTeamChecks() {
+    document.querySelectorAll('#team-checks input[data-team]').forEach(cb => {
+      cb.checked = this.selectedTeams.has(cb.dataset.team);
+    });
+    Object.keys(this._roleTeamsMap()).forEach(stage => this._syncStageCheck(stage));
+  }
+
+  /** خانة المرحلة: تحديد/إلغاء كل فرقها */
+  _toggleStageCheck(stage, checked) {
+    document.querySelectorAll(`#team-checks input[data-team-stage="${stage}"]`).forEach(cb => { cb.checked = checked; });
+    this._syncStageCheck(stage);
+  }
+
+  /** حالة خانة المرحلة من فرقها: كلها ✓، بعضها (جزئية)، لا شيء */
+  _syncStageCheck(stage) {
+    const teams = [...document.querySelectorAll(`#team-checks input[data-team-stage="${stage}"]`)];
+    const stageCb = document.querySelector(`#team-checks input[data-stage="${stage}"]`);
+    if (!stageCb) return;
+    const picked = teams.filter(cb => cb.checked).length;
+    stageCb.checked = teams.length > 0 && picked === teams.length;
+    stageCb.indeterminate = picked > 0 && picked < teams.length;
+  }
+
+  /** إلغاء تحديد كل المراحل والفرق (= كل الفرق المسموح بها) */
+  clearTeamFilter() {
+    document.querySelectorAll('#team-checks input[type=checkbox]').forEach(cb => { cb.checked = false; cb.indeterminate = false; });
+  }
+
+  /** المراحل الكاملة (قبل أي تقييد) */
+  _fullStages() {
+    return (this._scope && CONFIG.stages === this._scope.scopedStages) ? this._scope.stages : CONFIG.stages;
+  }
+
+  /** الفرق الكاملة (قبل أي تقييد) */
+  _fullTeams() {
+    return (this._scope && CONFIG.teams === this._scope.scopedTeams) ? this._scope.teams : CONFIG.teams;
+  }
+
+  /** فرق كل مرحلة المسموح بها حسب الصلاحية فقط (دون فلتر الفرق) */
+  _roleTeamsMap(fullTeams = this._fullTeams()) {
+    const user = this._currentUser;
+    let allowed = null; // null = الكل
+    if (user && user.role === 'consultant') {
+      allowed = new Set();
+      App.parseScope(user.team).forEach(item => {
+        if (fullTeams[item]) fullTeams[item].forEach(t => allowed.add(t));
+        else if (Object.values(fullTeams).some(ts => (ts || []).includes(item))) allowed.add(item);
+      });
+    }
+    const map = {};
+    Object.keys(fullTeams).forEach(st => {
+      const ts = (fullTeams[st] || []).filter(t => !allowed || allowed.has(t));
+      if (ts.length) map[st] = ts;
+    });
+    return map;
+  }
+
+  /** وصف فلتر الفرق: المرحلة المختارة كاملةً تُذكر باسمها، وإلا أسماء الفرق — '' بلا فلتر */
+  _teamFilterLabel() {
+    if (!this.selectedTeams.size) return '';
+    const parts = [];
+    Object.entries(this._roleTeamsMap()).forEach(([stage, teams]) => {
+      const picked = teams.filter(t => this.selectedTeams.has(t));
+      if (!picked.length) return;
+      if (picked.length === teams.length) parts.push(`المرحلة ${stage}`);
+      else picked.forEach(t => parts.push(`فريق ${t}`));
+    });
+    return parts.join('، ');
+  }
+
+  /** النطاق الفعّال للعرض والتقارير: فلتر الفرق إن وُجد، وإلا نطاق صلاحية المستشار */
+  _effectiveScopeLabel() {
+    const filterLabel = this._teamFilterLabel();
+    if (filterLabel) return filterLabel;
+    const user = this._currentUser;
+    return user && user.role === 'consultant' ? App.scopeLabel(user.team) : '';
   }
 
   /** فتح/إغلاق لوحة الفلتر */
@@ -1254,6 +1364,7 @@ class App {
     const toEl   = document.getElementById('date-to');
     if (fromEl) fromEl.value = fmtDate(this.dateFrom);
     if (toEl)   toEl.value   = fmtDate(this.dateTo);
+    this._syncTeamChecks();
   }
 
   /** تفعيل/إلغاء فصل دراسي واحد */
@@ -1301,6 +1412,12 @@ class App {
       this.dateTo   = null;
     }
 
+    // المراحل والفرق — اختيار كل الفرق المتاحة يعادل "بلا فلتر"
+    const teamCbs = [...document.querySelectorAll('#team-checks input[data-team]')];
+    const picked = teamCbs.filter(cb => cb.checked).map(cb => cb.dataset.team);
+    this.selectedTeams = picked.length === teamCbs.length ? new Set() : new Set(picked);
+    this._applyDataScope();
+
     this.updateFilterBadge();
     this._closeFilterPanel();
     this.renderCurrentView();
@@ -1313,6 +1430,8 @@ class App {
     this.currentSemesters = cur ? new Set([cur]) : new Set();
     this.dateFrom = null;
     this.dateTo   = null;
+    this.selectedTeams = new Set();
+    this._applyDataScope();
     this.syncFilterUI();
     this.updateFilterBadge();
     this._closeFilterPanel();
@@ -1323,7 +1442,7 @@ class App {
   updateFilterBadge() {
     const badge = document.getElementById('filter-badge');
     if (!badge) return;
-    const count = this.currentSemesters.size + (this.dateFrom || this.dateTo ? 1 : 0);
+    const count = this.currentSemesters.size + (this.dateFrom || this.dateTo ? 1 : 0) + (this.selectedTeams.size ? 1 : 0);
     if (count > 0) {
       badge.textContent = count;
       badge.classList.remove('hidden');
@@ -2947,7 +3066,7 @@ class App {
       this._currentUser = { name: user.name, role: user.role, team: user.team, username: user.username };
       localStorage.setItem('baraa_user', JSON.stringify(this._currentUser));
       this._applyRoleRestrictions();
-      this._applyDataScope();
+      this._resetTeamFilterForNewUser();
       this.showToast(`مرحباً ${user.name} (${this._usersSource === 'sheet' ? 'موحّد' : 'محلي'})`);
       // المستشار لا يرى لوحة التحكم — ننقله للنظرة العامة
       if (user.role === 'consultant') this.navigateTo('overview');
@@ -2962,9 +3081,17 @@ class App {
     localStorage.removeItem('baraa_user');
     // إعادة إظهار جميع التبويبات واستعادة كامل البيانات
     document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
-    this._applyDataScope();
+    this._resetTeamFilterForNewUser();
     this.showToast('تم تسجيل الخروج');
     this.renderAdmin();
+  }
+
+  /** تغيّر المستخدم يغيّر خيارات المراحل والفرق المتاحة — يُمسح فلترها ويُعاد بناؤها مع تطبيق النطاق */
+  _resetTeamFilterForNewUser() {
+    this.selectedTeams = new Set();
+    this._applyDataScope();
+    this._buildTeamChecks();
+    this.updateFilterBadge();
   }
 
   _switchUser() {
@@ -2988,10 +3115,12 @@ class App {
   }
 
   /**
-   * نطاق بيانات المستشار: المراحل و/أو الفرق المسجّلة في عمود الفريق بالشيت (مفصولة بـ "|")،
-   * ويرى اتحادها: كل فرق المراحل المختارة + الفرق المختارة منفردةً.
-   * يُقيَّد المصدر نفسه (بيانات المحرك + الفرق والمراحل) بدل كل صفحة على حدة،
-   * ويُعاد تطبيقه بعد كل جلب للبيانات، ويُستعاد الكامل عند الخروج أو لغير المستشار.
+   * النطاق الفعّال للبيانات = صلاحية المستخدم ∩ فلتر المراحل والفرق.
+   * - المستشار: المراحل و/أو الفرق المسجّلة له في عمود الفريق بالشيت (مفصولة بـ "|").
+   * - فلتر الفرق: ما اختاره المستخدم في لوحة الفلتر (لا يتجاوز صلاحيته).
+   * يُقيَّد المصدر نفسه (بيانات المحرك + الفرق والمراحل) فينعكس على كل الصفحات والتقرير المصدَّر،
+   * ويُعاد تطبيقه بعد كل جلب للبيانات، ويُستعاد الكامل عند إزالة القيود.
+   * لوحة التحكم مستثناة من فلتر الفرق: تعمل دائماً على الإعدادات الكاملة كي لا يُحفظ جزء منها.
    */
   _applyDataScope() {
     const ec = CONFIG.executionColumns, qc = CONFIG.qualityColumns;
@@ -3010,15 +3139,14 @@ class App {
     this._scope = null;
 
     const user = this._currentUser;
-    if (!user || user.role !== 'consultant' || !user.team) return;
+    const isConsultant = !!user && user.role === 'consultant';
+    const useTeamFilter = this.selectedTeams.size > 0 && this.currentView !== 'admin';
+    if (!isConsultant && !useTeamFilter) return;
 
-    // الفرق المسموح بها: كل فرق المراحل المختارة + الفرق المختارة منفردةً (العناصر غير المعروفة تُهمل)
-    const allowed = new Set();
-    App.parseScope(user.team).forEach(item => {
-      if (fullTeams[item]) fullTeams[item].forEach(t => allowed.add(t));
-      else if (Object.values(fullTeams).some(ts => (ts || []).includes(item))) allowed.add(item);
-    });
-    // نطاق غير صالح كلياً → لا بيانات (الأحوط من إظهار كل شيء)
+    // الفرق المسموح بها بالصلاحية (للمستشار نطاقه؛ نطاق غير صالح كلياً → لا بيانات، الأحوط)
+    let allowed = new Set(Object.values(this._roleTeamsMap(fullTeams)).flat());
+    // ثم تقاطعها مع فلتر الفرق
+    if (useTeamFilter) allowed = new Set([...allowed].filter(t => this.selectedTeams.has(t)));
 
     const scopedExec = fullExec.filter(r => allowed.has(r[ec.team]));
     const scopedQual = fullQual.filter(r => allowed.has(r[qc.team]));
@@ -3569,6 +3697,7 @@ class App {
         <div class="title-wrap">
           <div class="title">التقييم الأسبوعي لأداء الفرق</div>
           <div class="subtitle">— حتى تاريخ ${hijriToday} —</div>
+          ${this._effectiveScopeLabel() ? `<div class="subtitle">${this._effectiveScopeLabel()}</div>` : ''}
         </div>
         <div style="width: 220px;"></div>
       </div>
