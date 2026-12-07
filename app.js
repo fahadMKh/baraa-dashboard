@@ -112,15 +112,23 @@ class App {
       this._applyDataScope();
 
       this.buildFilterUI();
-      const fromHash = this._parseHash();
-      if (fromHash && this._canAccess(fromHash.view)) this.navigateTo(fromHash.view, fromHash.params, { scroll: false });
-      else this.renderCurrentView();
       this.setupAutoRefresh();
       this.updateLastFetchTime();
-      this.showToast('تم تحميل البيانات بنجاح');
+      // تسجيل الدخول مطلوب: لا تُعرض أي صفحة قبل وجود جلسة صالحة
+      if (this._currentUser) {
+        this._unlockApp();
+        this._renderInitialView();
+        this.showToast('تم تحميل البيانات بنجاح');
+      } else {
+        this._requireLogin();
+      }
     } catch (err) {
       console.error(err);
       this.showToast('خطأ في تحميل البيانات - تحقق من الاتصال');
+      // قائمة المستخدمين قد لا تكون جُلبت — نستخدم النسخة المحلية كي يبقى الدخول ممكناً
+      if (!this._sharedUsers.length) this._sharedUsers = JSON.parse(localStorage.getItem('baraa_users') || '[]');
+      if (this._currentUser) this._unlockApp();
+      else this._requireLogin();
       // بدل صفحة فارغة: حالة واضحة مع زر إعادة المحاولة
       const view = document.getElementById(`view-${this.currentView}`);
       if (view) view.innerHTML = `
@@ -3287,34 +3295,101 @@ class App {
     this.showToast('تم حذف المستخدم ✅');
   }
 
+  /** للتوافق مع روابط "تسجيل الدخول" القديمة — تفتح شاشة الدخول */
   _showLoginDialog() {
-    const username = prompt('اسم المستخدم:');
-    if (!username) return;
-    const password = prompt('كلمة المرور:');
-    if (!password) return;
+    this._requireLogin();
+  }
 
-    // البحث في القائمة الموحّدة (من الشيت أو المحلية)
+  /** إظهار شاشة تسجيل الدخول وإخفاء محتوى المنصة */
+  _requireLogin() {
+    document.body.classList.add('auth-required');
+    const gate = document.getElementById('login-gate');
+    if (!gate) return;
+    gate.classList.remove('hidden');
+    const userEl = document.getElementById('login-username');
+    const passEl = document.getElementById('login-password');
+    if (passEl) passEl.value = '';
+    // قائمة المستخدمين لم تُحمَّل (لا شبكة ولا نسخة محلية) — لا يمكن التحقق من أي حساب
+    if (!this._sharedUsers.length) {
+      this._showLoginError('تعذّر تحميل قائمة المستخدمين — تحقق من الاتصال ثم أعد تحميل الصفحة');
+    } else {
+      this._showLoginError('');
+    }
+    setTimeout(() => userEl?.focus(), 50);
+  }
+
+  /** إخفاء شاشة الدخول وإظهار المنصة */
+  _unlockApp() {
+    document.getElementById('login-gate')?.classList.add('hidden');
+    document.body.classList.remove('auth-required');
+  }
+
+  /** فتح الصفحة المطلوبة في الرابط (#teams …) أو الصفحة الحالية */
+  _renderInitialView() {
+    const fromHash = this._parseHash();
+    if (fromHash && this._canAccess(fromHash.view)) this.navigateTo(fromHash.view, fromHash.params, { scroll: false });
+    else this.navigateTo(this._canAccess(this.currentView) ? this.currentView : 'overview', this.viewParams || {}, { scroll: false });
+  }
+
+  _showLoginError(message) {
+    const el = document.getElementById('login-error');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle('hidden', !message);
+  }
+
+  _togglePasswordVisibility() {
+    const input = document.getElementById('login-password');
+    const btn = document.querySelector('.login-toggle');
+    if (!input || !btn) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', String(show));
+    btn.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور');
+  }
+
+  /** التحقق من بيانات الدخول من القائمة الموحّدة (الشيت أو النسخة المحلية) */
+  _submitLogin(event) {
+    event?.preventDefault();
+    const username = document.getElementById('login-username')?.value.trim() || '';
+    const password = document.getElementById('login-password')?.value || '';
+    if (!username || !password) {
+      this._showLoginError('أدخل اسم المستخدم وكلمة المرور');
+      return;
+    }
+
     const users = this._sharedUsers.length > 0
       ? this._sharedUsers
       : JSON.parse(localStorage.getItem('baraa_users') || '[]');
-
-    const user = users.find(u => u.username === username && atob(u.password) === password);
-
-    if (user && !user.role) {
-      // الأدوار الملغاة (قائد فريق/منفذ) لا تُمنح دخولاً
-      this.showToast('صلاحية حسابك لم تعد معتمدة — تواصل مع المشرف');
-    } else if (user) {
-      this._currentUser = { name: user.name, role: user.role, team: user.team, username: user.username };
-      localStorage.setItem('baraa_user', JSON.stringify(this._currentUser));
-      this._applyRoleRestrictions();
-      this._resetTeamFilterForNewUser();
-      this.showToast(`مرحباً ${user.name} (${this._usersSource === 'sheet' ? 'موحّد' : 'محلي'})`);
-      // المستشار لا يرى لوحة التحكم — ننقله للنظرة العامة
-      if (user.role === 'consultant') this.navigateTo('overview');
-      else this.renderAdmin();
-    } else {
-      this.showToast('اسم المستخدم أو كلمة المرور غير صحيحة');
+    if (!users.length) {
+      this._showLoginError('تعذّر تحميل قائمة المستخدمين — تحقق من الاتصال ثم أعد تحميل الصفحة');
+      return;
     }
+
+    const user = users.find(u => {
+      if (u.username !== username) return false;
+      try { return atob(u.password) === password; } catch { return false; }
+    });
+
+    if (!user) {
+      this._showLoginError('اسم المستخدم أو كلمة المرور غير صحيحة');
+      document.getElementById('login-password')?.select();
+      return;
+    }
+    if (!user.role) {
+      // الأدوار الملغاة (قائد فريق/منفذ) لا تُمنح دخولاً
+      this._showLoginError('صلاحية حسابك لم تعد معتمدة — تواصل مع المشرف');
+      return;
+    }
+
+    this._currentUser = { name: user.name, role: user.role, team: user.team, username: user.username };
+    localStorage.setItem('baraa_user', JSON.stringify(this._currentUser));
+    this._showLoginError('');
+    this._applyRoleRestrictions();
+    this._resetTeamFilterForNewUser();
+    this._unlockApp();
+    this._renderInitialView();
+    this.showToast(`مرحباً ${user.name}`);
   }
 
   _logout() {
@@ -3324,9 +3399,8 @@ class App {
     this._applyRoleRestrictions();
     this._resetTeamFilterForNewUser();
     this.showToast('تم تسجيل الخروج');
-    // إعادة رسم الصفحة الحالية بالبيانات الكاملة (قد لا تكون لوحة التحكم — مثل المستشار)
-    if (this.currentView === 'admin') this.renderAdmin();
-    else this.renderCurrentView();
+    // تسجيل الدخول مطلوب — العودة لشاشة الدخول
+    this._requireLogin();
   }
 
   /**
@@ -3364,7 +3438,6 @@ class App {
 
   _switchUser() {
     this._logout();
-    this._showLoginDialog();
   }
 
   _applyRoleRestrictions() {
@@ -3665,9 +3738,9 @@ class App {
     ['baraa_targets', 'baraa_teams', 'baraa_users', 'baraa_user', 'baraa_semesters',
      'baraa_recent_searches', 'baraa_pending_entries', 'baraa_apps_script_url'].forEach(k => localStorage.removeItem(k));
     this._currentUser = null;
-    document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
+    this._applyRoleRestrictions();
     this.showToast('تم مسح جميع الإعدادات المحلية');
-    this.renderAdmin();
+    this._requireLogin();
   }
 
   // ==================== تصدير PDF (تقرير التقييم الأسبوعي لأداء الفرق) ====================
