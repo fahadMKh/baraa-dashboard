@@ -33,7 +33,12 @@ class App {
     this.selectedTeams = new Set();
     // نظام الصلاحيات
     this._currentUser = JSON.parse(localStorage.getItem('baraa_user') || 'null');
-    this._adminTab = 'targets'; // targets | teams | semesters | roles | dataentry | backup
+    this._adminTab = 'targets'; // targets | teams | semesters | roles | dataentry | backup | notifications
+    // سجل الإشعارات (لوحة التحكم) — null = لم يُجلب بعد
+    this._notifLog = null;
+    this._notifLoading = false;
+    this._notifError = '';
+    this._notifFilter = { kind: '', status: '', team: '', q: '' };
     // قائمة المستخدمين الموحّدة (من Google Sheet + محلي)
     this._sharedUsers = [];
     this._usersSource = 'local'; // 'sheet' أو 'local'
@@ -2101,6 +2106,7 @@ class App {
       { id: 'roles', label: '🔐 الصلاحيات', icon: '' },
       { id: 'dataentry', label: '📝 إدخال البيانات', icon: '' },
       { id: 'backup', label: '💾 النسخ الاحتياطي', icon: '' },
+      { id: 'notifications', label: '🔔 سجل الإشعارات', icon: '' },
     ];
 
     let html = `
@@ -2119,9 +2125,12 @@ class App {
       case 'roles': html += this._renderAdminRoles(); break;
       case 'dataentry': html += this._renderDataEntry(); break;
       case 'backup': html += this._renderAdminBackup(); break;
+      case 'notifications': html += this._renderAdminNotifications(); break;
     }
 
     container.innerHTML = html;
+    // السجل يُجلب من Apps Script عند أول فتح للتبويب
+    if (tab === 'notifications' && !this._notifLog && !this._notifLoading) this._loadNotifications();
   }
 
   _renderUserBar() {
@@ -2144,6 +2153,238 @@ class App {
         <a href="javascript:void(0)" onclick="app._switchUser()" style="color:var(--primary);font-weight:600;margin-right:8px">تبديل المستخدم</a>
       </div>
     `;
+  }
+
+  // ---------- تبويب سجل الإشعارات ----------
+  /** تهريب النص قبل إدراجه في HTML — محتوى الإشعارات قادم من إدخالات النماذج */
+  static esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, c => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  static NOTIF_KINDS = {
+    execution: { label: 'تنفيذ', icon: '📋' },
+    visit:     { label: 'زيارة جودة', icon: '🔎' },
+    test:      { label: 'تجريبي', icon: '🧪' },
+  };
+
+  _renderAdminNotifications() {
+    const log = this._notifLog;
+    let html = `
+      <div class="admin-section">
+        <div class="admin-title" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span>🔔 سجل الإشعارات</span>
+          <button class="admin-btn outline" onclick="app._loadNotifications()" ${this._notifLoading ? 'disabled' : ''}>
+            ${this._notifLoading ? '⏳ جارٍ التحميل…' : '↺ تحديث السجل'}
+          </button>
+        </div>
+        <div class="admin-notice">
+          كل إشعار فوري يُرسَل إلى تطبيق iOS عند إدخال تنفيذ أو زيارة جودة.
+          <strong>المستلمون</strong> هم من تشملهم صلاحياتهم (المشرفون + المستشارون المسند إليهم الفريق أو مرحلته) —
+          يصلهم الإشعار على الأجهزة المسجّل فيها دخولهم بالتطبيق.
+        </div>
+    `;
+
+    if (this._notifError) {
+      html += `<div class="admin-notice" style="border-right-color:var(--danger);background:rgba(255,107,157,0.08)">
+        ❌ تعذّر جلب السجل: ${App.esc(this._notifError)}<br>
+        <span style="font-size:0.84rem">تأكد من نشر نسخة جديدة من Apps Script تتضمن سجل الإشعارات.</span>
+      </div>`;
+    }
+
+    if (!log) {
+      html += `<div class="empty-state"><div class="empty-icon">⏳</div><div class="empty-text">جارٍ تحميل السجل…</div></div></div>`;
+      return html;
+    }
+
+    if (log.length === 0) {
+      html += `<div class="empty-state">
+        <div class="empty-icon">🔕</div>
+        <div class="empty-text">لم يُرسَل أي إشعار بعد</div>
+        <div class="empty-sub">سيظهر هنا كل إشعار فور إرساله عند إدخال تنفيذ أو زيارة جديدة</div>
+      </div></div>`;
+      return html;
+    }
+
+    // ملخّص
+    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    const today = log.filter(n => new Date(n.sentAt) >= startOfToday).length;
+    const failed = log.filter(n => n.status !== 'ok').length;
+    const last = log[0];
+    const fmt = n => n.toLocaleString('ar-SA-u-nu-latn');
+    html += `
+      <div class="stats-grid">
+        <div class="stat-card">
+          <span class="stat-icon">📨</span>
+          <div class="stat-label">إجمالي الإشعارات</div>
+          <div class="stat-value">${fmt(this._notifTotal || log.length)}</div>
+          ${this._notifTotal > log.length ? `<div class="stat-sub">المعروض أحدث ${fmt(log.length)}</div>` : ''}
+        </div>
+        <div class="stat-card accent">
+          <span class="stat-icon">📅</span>
+          <div class="stat-label">إشعارات اليوم</div>
+          <div class="stat-value">${fmt(today)}</div>
+        </div>
+        <div class="stat-card ${failed ? 'danger' : ''}">
+          <span class="stat-icon">${failed ? '⚠️' : '✅'}</span>
+          <div class="stat-label">إرسال فاشل</div>
+          <div class="stat-value">${fmt(failed)}</div>
+          <div class="stat-sub">${failed ? 'راجع تفاصيل الخطأ في الجدول' : 'كل الإشعارات أُرسلت بنجاح'}</div>
+        </div>
+        <div class="stat-card warning">
+          <span class="stat-icon">🕒</span>
+          <div class="stat-label">آخر إشعار</div>
+          <div class="stat-value" style="font-size:1.15rem">${App.esc(this._relativeTime(last.sentAt))}</div>
+          <div class="stat-sub">${App.esc(last.team ? 'فريق ' + last.team : last.title)}</div>
+        </div>
+      </div>
+    `;
+
+    // الفلاتر
+    const f = this._notifFilter;
+    const teams = [...new Set(log.map(n => n.team).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+    const opt = (value, label, current) => `<option value="${App.esc(value)}" ${value === current ? 'selected' : ''}>${App.esc(label)}</option>`;
+    html += `
+      <div class="admin-grid" style="margin-bottom:8px">
+        <div class="admin-input-group">
+          <label>بحث</label>
+          <input type="search" placeholder="بطاقة، مُدخِل، مستلم…" value="${App.esc(f.q)}"
+                 oninput="app._notifFilter.q=this.value; app._renderNotifResults()">
+        </div>
+        <div class="admin-input-group">
+          <label>النوع</label>
+          <select onchange="app._notifFilter.kind=this.value; app._renderNotifResults()">
+            ${opt('', 'الكل', f.kind)}
+            ${Object.entries(App.NOTIF_KINDS).map(([k, v]) => opt(k, `${v.icon} ${v.label}`, f.kind)).join('')}
+          </select>
+        </div>
+        <div class="admin-input-group">
+          <label>الفريق</label>
+          <select onchange="app._notifFilter.team=this.value; app._renderNotifResults()">
+            ${opt('', 'كل الفرق', f.team)}
+            ${teams.map(t => opt(t, t, f.team)).join('')}
+          </select>
+        </div>
+        <div class="admin-input-group">
+          <label>الحالة</label>
+          <select onchange="app._notifFilter.status=this.value; app._renderNotifResults()">
+            ${opt('', 'الكل', f.status)}
+            ${opt('ok', '✅ أُرسل', f.status)}
+            ${opt('error', '❌ فشل', f.status)}
+          </select>
+        </div>
+      </div>
+      <div id="notif-results">${this._notifResultsHTML()}</div>
+    </div>`;
+    return html;
+  }
+
+  /** إعادة رسم الجدول فقط — حتى لا يفقد حقل البحث التركيز أثناء الكتابة */
+  _renderNotifResults() {
+    const el = document.getElementById('notif-results');
+    if (el) el.innerHTML = this._notifResultsHTML();
+  }
+
+  _notifResultsHTML() {
+    const f = this._notifFilter;
+    const q = f.q.trim();
+    const rows = (this._notifLog || []).filter(n =>
+      (!f.kind || n.kind === f.kind)
+      && (!f.team || n.team === f.team)
+      && (!f.status || (f.status === 'ok' ? n.status === 'ok' : n.status !== 'ok'))
+      && (!q || [n.title, n.body, n.team, n.stage, n.submittedBy, n.recipients].some(v => String(v).includes(q))));
+
+    if (rows.length === 0) {
+      return `<div class="empty-state"><div class="empty-icon">🔍</div><div class="empty-text">لا إشعارات مطابقة للفلتر</div></div>`;
+    }
+
+    const body = rows.map(n => {
+      const kind = App.NOTIF_KINDS[n.kind] || { label: n.kind, icon: '🔔' };
+      const sent = new Date(n.sentAt);
+      const ok = n.status === 'ok';
+      const recipients = n.recipients ? n.recipients.split('، ') : [];
+      return `
+        <tr>
+          <td style="white-space:nowrap">
+            <div style="font-weight:600">${App.esc(this._relativeTime(n.sentAt))}</div>
+            <div style="font-size:0.76rem;color:var(--text-light)">${isNaN(sent) ? App.esc(n.sentAt) : sent.toLocaleString('ar-SA-u-nu-latn-ca-gregory', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+          </td>
+          <td style="white-space:nowrap">${kind.icon} ${App.esc(kind.label)}</td>
+          <td>
+            ${n.team ? `<div style="font-weight:600">${App.esc(n.team)}</div>` : '—'}
+            ${n.stage ? `<div style="font-size:0.76rem;color:var(--text-light)">${App.esc('المرحلة ' + n.stage)}</div>` : ''}
+          </td>
+          <td style="min-width:220px">
+            <div style="font-weight:600">${App.esc(n.title)}</div>
+            <div style="font-size:0.8rem;color:var(--text-light)">${App.esc(n.body)}</div>
+          </td>
+          <td>
+            ${n.submittedBy ? App.esc(n.submittedBy) : '—'}
+            ${n.sourceRow ? `<div style="font-size:0.76rem;color:var(--text-light)">صف ${App.esc(n.sourceRow)} في الجدول</div>` : ''}
+          </td>
+          <td style="min-width:160px">
+            ${recipients.length === 0 ? '<span style="color:var(--warning)">لا أحد ضمن الصلاحيات</span>' : `
+              <details>
+                <summary style="cursor:pointer;font-weight:600">👥 ${recipients.length.toLocaleString('ar-SA-u-nu-latn')} مستلم</summary>
+                <ul style="margin:6px 0 0;padding-right:18px;font-size:0.8rem">
+                  ${recipients.map(r => `<li>${App.esc(r)}</li>`).join('')}
+                </ul>
+              </details>`}
+          </td>
+          <td style="white-space:nowrap">
+            ${ok
+              ? `<span style="color:var(--accent);font-weight:700">✅ أُرسل</span>
+                 <div style="font-size:0.76rem;color:var(--text-light)">خلال ${n.durationSec.toLocaleString('ar-SA-u-nu-latn')} ث</div>`
+              : `<span style="color:var(--danger);font-weight:700">❌ فشل</span>
+                 ${n.error ? `<details><summary style="cursor:pointer;font-size:0.76rem">التفاصيل</summary>
+                   <div style="font-size:0.76rem;max-width:260px;word-break:break-word">${App.esc(n.error)}</div></details>` : ''}`}
+          </td>
+        </tr>`;
+    }).join('');
+
+    return `
+      <div style="font-size:0.82rem;color:var(--text-light);margin-top:10px">${rows.length.toLocaleString('ar-SA-u-nu-latn')} إشعار</div>
+      <div style="overflow-x:auto">
+        <table class="admin-table">
+          <thead>
+            <tr><th>وقت الإرسال</th><th>النوع</th><th>الفريق</th><th>الإشعار</th><th>المُدخِل</th><th>المستلمون</th><th>الحالة</th></tr>
+          </thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>`;
+  }
+
+  /** "قبل ٥ دقائق" — بأرقام لاتينية كبقية المنصة */
+  _relativeTime(iso) {
+    const date = new Date(iso);
+    if (isNaN(date)) return String(iso || '');
+    const seconds = Math.round((date - Date.now()) / 1000);
+    const rtf = new Intl.RelativeTimeFormat('ar-SA-u-nu-latn', { numeric: 'auto' });
+    const units = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]];
+    for (const [unit, size] of units) {
+      if (Math.abs(seconds) >= size) return rtf.format(Math.round(seconds / size), unit);
+    }
+    return 'الآن';
+  }
+
+  async _loadNotifications() {
+    const scriptURL = CONFIG.sheets.users?.scriptURL;
+    if (!scriptURL) return;
+    this._notifLoading = true;
+    this._notifError = '';
+    if (this._adminTab === 'notifications') this.renderAdmin();
+
+    const result = await this._callScript(`${scriptURL}?action=getNotifications&limit=500`);
+    this._notifLoading = false;
+    if (result.ok && Array.isArray(result.data?.notifications)) {
+      this._notifLog = result.data.notifications;
+      this._notifTotal = result.data.total || this._notifLog.length;
+    } else {
+      this._notifError = result.error || result.data?.message
+        || (result.data?.status === 'unknown_action' ? 'نسخة Apps Script المنشورة قديمة' : 'استجابة غير متوقعة');
+      if (!this._notifLog) this._notifLog = [];
+    }
+    if (this._adminTab === 'notifications' && this.currentView === 'admin') this.renderAdmin();
   }
 
   // ---------- تبويب المستهدفات ----------
