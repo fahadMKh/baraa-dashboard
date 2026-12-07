@@ -3320,11 +3320,38 @@ class App {
   _logout() {
     this._currentUser = null;
     localStorage.removeItem('baraa_user');
-    // إعادة إظهار جميع التبويبات واستعادة كامل البيانات
-    document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
+    // إعادة إظهار جميع التبويبات وإخفاء شارة المستخدم واستعادة كامل البيانات
+    this._applyRoleRestrictions();
     this._resetTeamFilterForNewUser();
     this.showToast('تم تسجيل الخروج');
-    this.renderAdmin();
+    // إعادة رسم الصفحة الحالية بالبيانات الكاملة (قد لا تكون لوحة التحكم — مثل المستشار)
+    if (this.currentView === 'admin') this.renderAdmin();
+    else this.renderCurrentView();
+  }
+
+  /**
+   * شارة المستخدم في الشريط العلوي: اسمه ودوره وزر تسجيل الخروج.
+   * كان الخروج متاحاً من لوحة التحكم فقط، والمستشار محجوب عنها فيعلق في حسابه.
+   */
+  _renderHeaderUser() {
+    const el = document.getElementById('user-chip');
+    if (!el) return;
+    const user = this._currentUser;
+    if (!user) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const role = App.ROLE_LABELS[user.role] || user.role || '';
+    el.innerHTML = `
+      <span class="user-chip-info" title="${App.esc(user.name)} — ${App.esc(role)}">
+        <span class="user-chip-name">👤 ${App.esc(user.name)}</span>
+        <span class="user-chip-role">${App.esc(role)}</span>
+      </span>
+      <button type="button" class="btn-logout" onclick="app._logout()" aria-label="تسجيل الخروج من حساب ${App.esc(user.name)}">
+        <span aria-hidden="true">⎋</span> تسجيل الخروج
+      </button>`;
+    el.classList.remove('hidden');
   }
 
   /** تغيّر المستخدم يغيّر خيارات المراحل والفرق المتاحة — يُمسح فلترها ويُعاد بناؤها مع تطبيق النطاق */
@@ -3342,6 +3369,7 @@ class App {
 
   _applyRoleRestrictions() {
     const user = this._currentUser;
+    this._renderHeaderUser();
     if (!user) {
       document.querySelectorAll('.nav-tab').forEach(t => t.style.display = '');
       return;

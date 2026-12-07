@@ -304,6 +304,60 @@ body::after {
 
 .btn-refresh.loading { pointer-events: none; opacity: 0.75; }
 
+/* شارة المستخدم الحالي + تسجيل الخروج */
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 3px 3px 3px 3px;
+  padding-right: 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  max-width: 100%;
+}
+
+.user-chip-info {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.user-chip-name {
+  font-size: 0.82rem;
+  font-weight: 800;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-chip-role { font-size: 0.72rem; opacity: 0.85; white-space: nowrap; }
+
+.btn-logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 123, 92, 0.85);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: var(--transition);
+}
+
+.btn-logout:hover { background: var(--glow-coral); transform: translateY(-1px); }
+.btn-logout:active { transform: scale(0.97); }
+.btn-logout:focus-visible { outline-color: #FFFFFF; }
+
 .btn-refresh {
   display: inline-flex;
   align-items: center;
@@ -1889,6 +1943,8 @@ body::after {
 
 @media (max-width: 480px) {
   .header-actions { width: 100%; }
+  .user-chip-role { display: none; }
+  .user-chip-name { max-width: 110px; }
   .last-update { flex-basis: 100%; }
   .stat-card .stat-value { font-size: 1.3rem; }
   .info-card .card-stats { gap: 8px; }
