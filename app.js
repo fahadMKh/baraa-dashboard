@@ -33,12 +33,21 @@ class App {
     this.selectedTeams = new Set();
     // نظام الصلاحيات
     this._currentUser = JSON.parse(localStorage.getItem('baraa_user') || 'null');
-    this._adminTab = 'targets'; // targets | teams | semesters | roles | dataentry | backup | notifications
+    this._adminTab = 'targets'; // targets | teams | semesters | roles | dataentry | visits | backup | notifications
     // سجل الإشعارات (لوحة التحكم) — null = لم يُجلب بعد
     this._notifLog = null;
     this._notifLoading = false;
     this._notifError = '';
     this._notifFilter = { kind: '', status: '', team: '', q: '' };
+    // إسناد زيارات الجودة (لوحة التحكم) — null = لم تُجلب بعد. نفس مواعيد تطبيق iOS (تبويب visits_schedule)
+    this._visitSchedule = null;
+    this._visitLoading = false;
+    this._visitSaving = false;
+    this._visitError = '';
+    this._visitForm = App.emptyVisitForm();
+    this._visitMap = null;
+    this._visitMarker = null;
+    this._visitPlaceResults = [];
     // قائمة المستخدمين الموحّدة (من Google Sheet + محلي)
     this._sharedUsers = [];
     this._usersSource = 'local'; // 'sheet' أو 'local'
@@ -2113,6 +2122,7 @@ class App {
       { id: 'semesters', label: '📅 الفصول', icon: '' },
       { id: 'roles', label: '🔐 الصلاحيات', icon: '' },
       { id: 'dataentry', label: '📝 إدخال البيانات', icon: '' },
+      { id: 'visits', label: '📅 إسناد الزيارات', icon: '' },
       { id: 'backup', label: '💾 النسخ الاحتياطي', icon: '' },
       { id: 'notifications', label: '🔔 سجل الإشعارات', icon: '' },
     ];
@@ -2132,6 +2142,7 @@ class App {
       case 'semesters': html += this._renderAdminSemesters(); break;
       case 'roles': html += this._renderAdminRoles(); break;
       case 'dataentry': html += this._renderDataEntry(); break;
+      case 'visits': html += this._renderAdminVisits(); break;
       case 'backup': html += this._renderAdminBackup(); break;
       case 'notifications': html += this._renderAdminNotifications(); break;
     }
@@ -2139,6 +2150,13 @@ class App {
     container.innerHTML = html;
     // السجل يُجلب من Apps Script عند أول فتح للتبويب
     if (tab === 'notifications' && !this._notifLog && !this._notifLoading) this._loadNotifications();
+    if (tab === 'visits') {
+      this._initVisitMap();
+      if (!this._visitSchedule && !this._visitLoading) this._loadVisitSchedule();
+    } else if (this._visitMap) {
+      this._visitMap.remove();
+      this._visitMap = null;
+    }
   }
 
   _renderUserBar() {
@@ -2393,6 +2411,657 @@ class App {
       if (!this._notifLog) this._notifLog = [];
     }
     if (this._adminTab === 'notifications' && this.currentView === 'admin') this.renderAdmin();
+  }
+
+  // ---------- تبويب إسناد الزيارات ----------
+  // المشرف يسند زيارة جودة لمستشار أو مشرف: يصل الزائرَ إشعار فوري في تطبيق iOS،
+  // وتذكير صباح يوم الزيارة وقبل الموعد (مشغّل checkVisitReminders في Apps Script).
+  // المواعيد نفسها التي يُسندها المشرف من التطبيق — مصدرها تبويب visits_schedule.
+  // اسم البطاقة والموقع والمرفق اختيارية عند الإسناد، وتظهر شارة "ينقصها" حتى تُستكمل.
+
+  static VISIT_STATUS = {
+    scheduled: { label: 'مجدولة', icon: '🗓️', color: 'var(--pulse-teal)' },
+    done:      { label: 'منفّذة', icon: '✅', color: 'var(--accent)' },
+    notHeld:   { label: 'لم تُقم', icon: '⛔', color: 'var(--danger)' },
+    cancelled: { label: 'ملغاة', icon: '🚫', color: 'var(--text-light)' },
+  };
+
+  static VISIT_REMINDERS = [
+    [0, 'بلا تذكير'], [15, 'قبل 15 دقيقة'], [30, 'قبل 30 دقيقة'], [60, 'قبل ساعة'],
+    [120, 'قبل ساعتين'], [180, 'قبل 3 ساعات'], [1440, 'قبل يوم'],
+  ];
+
+  static VISIT_ATTACHMENT_MAX = 10 * 1024 * 1024;
+  static RIYADH = [24.7136, 46.6753];
+
+  static emptyVisitForm() {
+    return {
+      editingId: '', team: '', assignee: '', when: '', reminder: 60, notes: '',
+      cardName: '', location: null, existingAttachment: null, newAttachment: null, removeAttachment: false,
+    };
+  }
+
+  /** موعد بالتقويم الهجري (أم القرى). arabicDigits لنص الإشعار ليطابق ما يرسله التطبيق */
+  static hijriDateTime(value, arabicDigits = false) {
+    const date = value instanceof Date ? value : new Date(value);
+    if (isNaN(date)) return String(value || '');
+    return new Intl.DateTimeFormat(`ar-SA-u-ca-islamic-umalqura-nu-${arabicDigits ? 'arab' : 'latn'}`, {
+      weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    }).format(date);
+  }
+
+  /** ما ينقص الموعد من بيانات البطاقة والموقع والمرفق */
+  static visitMissing(v) {
+    const missing = [];
+    if (!v.cardName) missing.push('اسم البطاقة');
+    if (!v.location) missing.push('الموقع');
+    if (!v.attachment) missing.push('مرفق البطاقة');
+    return missing;
+  }
+
+  static completenessBadge(missing) {
+    return missing.length
+      ? `<span class="visit-badge warn" title="يمكن استكمالها بتعديل الموعد">⚠️ ينقصها: ${App.esc(missing.join('، '))}</span>`
+      : `<span class="visit-badge ok">✔ مكتملة البيانات</span>`;
+  }
+
+  static mapsURL(loc) {
+    return `https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}`;
+  }
+
+  /** فرق يغطيها نطاق مستخدم — null = كل الفرق (المشرف) */
+  _userTeamSet(user) {
+    if (user.role !== 'consultant') return null;
+    const full = this._fullTeams();
+    const set = new Set();
+    App.parseScope(user.team).forEach(item => {
+      if (full[item]) full[item].forEach(t => set.add(t));
+      else set.add(item);
+    });
+    return set;
+  }
+
+  /** من يصح إسناد زيارة الفريق إليه: المشرفون، والمستشارون الذين يشمل نطاقهم الفريق — المستشارون أولاً */
+  _visitAssignees(team) {
+    if (!team) return [];
+    return this._sharedUsers
+      .filter(u => u.role && u.username)
+      .filter(u => { const set = this._userTeamSet(u); return !set || set.has(team); })
+      .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name, 'ar') : a.role === 'consultant' ? -1 : 1));
+  }
+
+  _visitAssigneeOptions() {
+    const f = this._visitForm;
+    const list = this._visitAssignees(f.team);
+    const head = `<option value="">${f.team ? 'اختر الزائر' : 'اختر الفريق أولاً'}</option>`;
+    return head + list.map(u => `<option value="${App.esc(u.username)}" ${u.username === f.assignee ? 'selected' : ''}>
+      ${App.esc(u.name)} · ${App.esc((App.ROLE_LABELS[u.role] || u.role).replace(/^\S+\s/, ''))}</option>`).join('');
+  }
+
+  /** أسماء البطاقات الواردة في سجلات التنفيذ — مقترحات لحقل اسم البطاقة */
+  _knownCardNames() {
+    const col = CONFIG.executionColumns.card;
+    const names = new Set();
+    (this.engine.executionData || []).forEach(row => {
+      const name = String(row[col] || '').trim();
+      if (name) names.add(name);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b, 'ar'));
+  }
+
+  _renderAdminVisits() {
+    const f = this._visitForm;
+    const editing = f.editingId ? (this._visitSchedule || []).find(v => v.id === f.editingId) : null;
+    const teams = this._fullTeams();
+    const teamOptions = Object.keys(teams).sort().map(stage => `
+      <optgroup label="${App.esc((CONFIG.stages[stage] || {}).label || stage)}">
+        ${(teams[stage] || []).map(t => `<option value="${App.esc(t)}" ${t === f.team ? 'selected' : ''}>${App.esc(t)}</option>`).join('')}
+      </optgroup>`).join('');
+    const minWhen = this._localDateTimeValue(new Date());
+
+    let html = `
+      <div class="admin-section" id="visit-form-section">
+        <div class="admin-title">${editing ? `✏️ تعديل موعد فريق ${App.esc(editing.team)}` : '📅 إسناد زيارة جودة'}</div>
+        <div class="admin-notice">
+          ${editing
+            ? 'يصل الزائرَ إشعار فوري في التطبيق يبيّن ما تغيّر تحديداً فور الحفظ.'
+            : `يصل الزائرَ إشعار فوري في تطبيق بارع لحظة الإسناد، ثم <strong>تذكير صباح يوم الزيارة</strong> (7 ص)
+               و<strong>تذكير قبل الموعد</strong> بالمدة المحددة. اسم البطاقة والموقع والمرفق اختيارية الآن ويمكن استكمالها لاحقاً بالتعديل.`}
+        </div>
+        <div class="admin-grid">
+          <div class="admin-input-group">
+            <label>الفريق</label>
+            <select onchange="app._onVisitTeamChange(this.value)">
+              <option value="">اختر الفريق</option>
+              ${teamOptions}
+            </select>
+          </div>
+          <div class="admin-input-group">
+            <label>الزائر</label>
+            <select id="visit-assignee" onchange="app._visitForm.assignee=this.value" ${f.team ? '' : 'disabled'}>
+              ${this._visitAssigneeOptions()}
+            </select>
+          </div>
+          <div class="admin-input-group">
+            <label>الموعد</label>
+            <input type="datetime-local" min="${minWhen}" value="${App.esc(f.when)}"
+                   oninput="app._visitForm.when=this.value; app._updateVisitWhenPreview()">
+            <div id="visit-when-preview" style="font-size:0.8rem;color:var(--text-light)">${this._visitWhenPreview()}</div>
+          </div>
+          <div class="admin-input-group">
+            <label>التذكير</label>
+            <select onchange="app._visitForm.reminder=Number(this.value)">
+              ${App.VISIT_REMINDERS.map(([m, label]) => `<option value="${m}" ${m === f.reminder ? 'selected' : ''}>${label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="admin-input-group">
+            <label>اسم البطاقة</label>
+            <input type="text" list="visit-card-names" maxlength="200" placeholder="اختر من البطاقات أو اكتب الاسم"
+                   value="${App.esc(f.cardName)}" oninput="app._visitForm.cardName=this.value">
+            <datalist id="visit-card-names">
+              ${this._knownCardNames().map(c => `<option value="${App.esc(c)}"></option>`).join('')}
+            </datalist>
+          </div>
+          <div class="admin-input-group">
+            <label>مرفق البطاقة (صورة أو PDF حتى 10 ميغابايت)</label>
+            <div id="visit-attachment-box">${this._visitAttachmentHTML()}</div>
+          </div>
+          <div class="admin-input-group" style="grid-column:1/-1">
+            <label>موقع الزيارة</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input type="search" id="visit-place-query" style="flex:1;min-width:220px"
+                     placeholder="ابحث عن مكان، أو الصق رابط خرائط Google أو إحداثيات"
+                     onkeydown="if(event.key==='Enter'){event.preventDefault();app._searchVisitPlace()}">
+              <button class="admin-btn outline" type="button" onclick="app._searchVisitPlace()">🔎 بحث</button>
+            </div>
+            <div id="visit-place-results"></div>
+            <div id="visit-map" class="visit-map"></div>
+            <div id="visit-location-box">${this._visitLocationHTML()}</div>
+          </div>
+          <div class="admin-input-group" style="grid-column:1/-1">
+            <label>ملاحظات للزائر (اختياري)</label>
+            <textarea rows="4" maxlength="1000" class="visit-notes"
+                      oninput="app._visitForm.notes=this.value">${App.esc(f.notes)}</textarea>
+          </div>
+        </div>
+        <div id="visit-form-missing" style="margin-top:10px">${App.completenessBadge(this._visitFormMissing())}</div>
+        <div class="admin-actions">
+          <button class="admin-btn primary" onclick="app._submitVisitSchedule()" ${this._visitSaving ? 'disabled' : ''}>
+            ${this._visitSaving ? '⏳ جارٍ الحفظ…' : editing ? '💾 حفظ التعديلات' : '📌 إسناد الزيارة'}
+          </button>
+          ${editing ? `<button class="admin-btn outline" onclick="app._cancelVisitEdit()">تراجع عن التعديل</button>` : ''}
+        </div>
+      </div>
+
+      <div class="admin-section">
+        <div class="admin-title" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <span>🗓️ المواعيد</span>
+          <button class="admin-btn outline" onclick="app._loadVisitSchedule()" ${this._visitLoading ? 'disabled' : ''}>
+            ${this._visitLoading ? '⏳ جارٍ التحميل…' : '↺ تحديث'}
+          </button>
+        </div>
+    `;
+
+    if (this._visitError) {
+      html += `<div class="admin-notice" style="border-right-color:var(--danger);background:rgba(255,107,157,0.08)">
+        ❌ ${App.esc(this._visitError)}<br>
+        <span style="font-size:0.84rem">تأكد من نشر نسخة جديدة من Apps Script تتضمن إسناد الزيارات.</span>
+      </div>`;
+    }
+
+    const list = this._visitSchedule;
+    if (!list) {
+      html += `<div class="empty-state"><div class="empty-icon">⏳</div><div class="empty-text">جارٍ تحميل المواعيد…</div></div></div>`;
+      return html;
+    }
+
+    const upcoming = list.filter(v => v.status === 'scheduled')
+      .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
+    const closed = list.filter(v => v.status !== 'scheduled')
+      .sort((a, b) => new Date(b.scheduledAt) - new Date(a.scheduledAt)).slice(0, 30);
+
+    html += `<h4 style="margin:6px 0 8px">القادمة والمتأخرة (${upcoming.length.toLocaleString('ar-SA-u-nu-latn')})</h4>`;
+    html += upcoming.length
+      ? this._visitTableHTML(upcoming, true)
+      : `<div class="empty-state"><div class="empty-icon">🗓️</div><div class="empty-text">لا توجد مواعيد مجدولة</div></div>`;
+    if (closed.length) {
+      html += `<h4 style="margin:22px 0 8px">آخر المواعيد المنتهية</h4>${this._visitTableHTML(closed, false)}`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  _visitTableHTML(rows, active) {
+    const reminderLabel = m => (App.VISIT_REMINDERS.find(([v]) => v === m) || [m, `قبل ${m} دقيقة`])[1];
+    const body = rows.map(v => {
+      const st = App.VISIT_STATUS[v.status] || App.VISIT_STATUS.scheduled;
+      const overdue = v.status === 'scheduled' && new Date(v.scheduledAt) < new Date();
+      const id = App.esc(v.id);
+      return `
+        <tr class="${v.id === this._visitForm.editingId ? 'visit-row-editing' : ''}">
+          <td style="min-width:200px">
+            <div style="font-weight:600">${App.esc(App.hijriDateTime(v.scheduledAt))}</div>
+            <div style="font-size:0.76rem;color:${overdue ? 'var(--warning)' : 'var(--text-light)'}">
+              ${overdue ? '⚠️ متأخرة — ' : ''}${App.esc(this._relativeTime(v.scheduledAt))}</div>
+            ${active ? `<div style="margin-top:4px">${App.completenessBadge(App.visitMissing(v))}</div>` : ''}
+          </td>
+          <td>
+            <div style="font-weight:600">${App.esc(v.team)}</div>
+            ${v.stage ? `<div style="font-size:0.76rem;color:var(--text-light)">${App.esc('المرحلة ' + v.stage)}</div>` : ''}
+          </td>
+          <td>${App.esc(v.assigneeName || v.assignee)}</td>
+          <td style="min-width:150px">
+            ${v.cardName ? `<div style="font-weight:600">${App.esc(v.cardName)}</div>` : '<span style="color:var(--text-light)">—</span>'}
+            ${v.attachment ? `<a href="javascript:void(0)" style="font-size:0.8rem" onclick="app._openVisitAttachment('${id}')">
+              ${v.attachment.mimeType === 'application/pdf' ? '📄' : '🖼️'} عرض المرفق</a>` : ''}
+          </td>
+          <td style="min-width:130px">
+            ${v.location ? `<a href="${App.esc(App.mapsURL(v.location))}" target="_blank" rel="noopener">📍 ${App.esc(v.location.name || 'فتح الموقع')}</a>`
+              : '<span style="color:var(--text-light)">—</span>'}
+          </td>
+          <td style="white-space:nowrap">${App.esc(reminderLabel(v.reminderMinutes))}</td>
+          <td style="max-width:240px;font-size:0.82rem;white-space:pre-line">${v.notes ? App.esc(v.notes) : '—'}</td>
+          <td style="white-space:nowrap">
+            ${active
+              ? `<button class="admin-btn outline" style="padding:6px 12px" onclick="app._editVisitSchedule('${id}')">✏️ تعديل</button>
+                 <button class="admin-btn outline" style="padding:6px 12px" onclick="app._cancelVisitSchedule('${id}')">إلغاء</button>`
+              : `<span style="color:${st.color};font-weight:700">${st.icon} ${st.label}</span>`}
+          </td>
+        </tr>`;
+    }).join('');
+    return `
+      <div style="overflow-x:auto">
+        <table class="admin-table">
+          <thead><tr><th>الموعد</th><th>الفريق</th><th>الزائر</th><th>البطاقة</th><th>الموقع</th><th>التذكير</th><th>ملاحظات</th><th>${active ? '' : 'الحالة'}</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>`;
+  }
+
+  /** قيمة datetime-local بالتوقيت المحلي (yyyy-MM-ddTHH:mm) */
+  _localDateTimeValue(date) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  _visitWhenPreview() {
+    const when = this._visitForm.when;
+    return when ? `🌙 ${App.esc(App.hijriDateTime(new Date(when)))}` : 'التاريخ الهجري يظهر هنا بعد اختيار الموعد';
+  }
+
+  _updateVisitWhenPreview() {
+    const el = document.getElementById('visit-when-preview');
+    if (el) el.innerHTML = this._visitWhenPreview();
+  }
+
+  _visitFormMissing() {
+    const f = this._visitForm;
+    return App.visitMissing({
+      cardName: f.cardName.trim(),
+      location: f.location,
+      attachment: f.newAttachment || (f.existingAttachment && !f.removeAttachment),
+    });
+  }
+
+  /** تحديث أجزاء النموذج دون إعادة رسمه (يبقى التركيز والخريطة كما هما) */
+  _refreshVisitFormParts() {
+    const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+    set('visit-attachment-box', this._visitAttachmentHTML());
+    set('visit-location-box', this._visitLocationHTML());
+    set('visit-form-missing', App.completenessBadge(this._visitFormMissing()));
+  }
+
+  _onVisitTeamChange(team) {
+    const f = this._visitForm;
+    f.team = team;
+    // الزائر السابق قد لا يشمل نطاقه الفريق الجديد
+    if (!this._visitAssignees(team).some(u => u.username === f.assignee)) f.assignee = '';
+    const select = document.getElementById('visit-assignee');
+    if (select) {
+      select.innerHTML = this._visitAssigneeOptions();
+      select.disabled = !team;
+    }
+  }
+
+  // --- المرفق ---
+  _visitAttachmentHTML() {
+    const f = this._visitForm;
+    const current = f.newAttachment || (f.removeAttachment ? null : f.existingAttachment);
+    const picker = `
+      <label class="admin-btn outline" style="cursor:pointer">
+        📎 ${current ? 'استبدال المرفق' : 'اختيار ملف'}
+        <input type="file" accept="image/*,application/pdf" style="display:none" onchange="app._pickVisitAttachment(this.files[0]); this.value=''">
+      </label>`;
+    if (!current) return picker;
+    const icon = current.mimeType === 'application/pdf' ? '📄' : '🖼️';
+    const view = f.newAttachment
+      ? `<a href="javascript:void(0)" onclick="app._previewNewVisitAttachment()">${icon} ${App.esc(current.name)}</a> <span style="color:var(--pulse-teal);font-size:0.76rem">(جديد)</span>`
+      : `<a href="javascript:void(0)" onclick="app._openAttachmentById('${App.esc(current.id)}')">${icon} ${App.esc(current.name)}</a>`;
+    return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">${view}
+      <button class="admin-btn outline" style="padding:6px 12px" type="button" onclick="app._removeVisitAttachment()">🗑️ حذف</button>
+      ${picker}</div>`;
+  }
+
+  async _pickVisitAttachment(file) {
+    if (!file) return;
+    try {
+      const isPDF = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      let attachment;
+      if (isPDF) {
+        if (file.size > App.VISIT_ATTACHMENT_MAX) throw new Error('حجم المرفق يتجاوز 10 ميغابايت');
+        attachment = { name: file.name, mimeType: 'application/pdf', data: await this._fileBase64(file) };
+      } else if (file.type.startsWith('image/')) {
+        attachment = await this._compressImage(file);
+      } else {
+        throw new Error('المرفق يجب أن يكون صورة أو ملف PDF');
+      }
+      this._visitForm.newAttachment = attachment;
+      this._visitForm.removeAttachment = false;
+      this._refreshVisitFormParts();
+    } catch (err) {
+      this.showToast(`❌ ${err.message}`);
+    }
+  }
+
+  _removeVisitAttachment() {
+    const f = this._visitForm;
+    if (f.newAttachment) f.newAttachment = null;
+    else f.removeAttachment = true;
+    this._refreshVisitFormParts();
+  }
+
+  _fileBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(new Error('تعذّر قراءة الملف'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  /** الصور تُصغَّر (أطول ضلع 2000) وتُحوَّل إلى JPEG — كما في التطبيق */
+  async _compressImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('تعذّر قراءة الصورة'));
+        el.src = url;
+      });
+      const scale = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75));
+      if (!blob) throw new Error('تعذّر تجهيز الصورة');
+      if (blob.size > App.VISIT_ATTACHMENT_MAX) throw new Error('حجم المرفق يتجاوز 10 ميغابايت');
+      const base = file.name.replace(/\.[^.]+$/, '') || 'صورة البطاقة';
+      return { name: `${base}.jpg`, mimeType: 'image/jpeg', data: await this._fileBase64(blob) };
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  _openBase64(data, mimeType) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  _previewNewVisitAttachment() {
+    const file = this._visitForm.newAttachment;
+    if (file) this._openBase64(file.data, file.mimeType);
+  }
+
+  _openVisitAttachment(visitId) {
+    const visit = (this._visitSchedule || []).find(v => v.id === visitId);
+    if (visit && visit.attachment) this._openAttachmentById(visit.attachment.id);
+  }
+
+  /** المرفق خاص: يُجلب بصلاحية المشرف من Apps Script ثم يُفتح في نافذة جديدة */
+  async _openAttachmentById(id) {
+    // تُفتح النافذة فوراً (قبل الانتظار) حتى لا يحجبها مانع النوافذ المنبثقة
+    const win = window.open('', '_blank');
+    if (win) win.document.write('<p style="font-family:sans-serif;text-align:center;margin-top:40px">⏳ جارٍ تحميل المرفق…</p>');
+    this.showToast('⏳ جارٍ تحميل المرفق…');
+    const result = await this._postEntryAction('getAttachment', { id });
+    if (!result.ok) {
+      if (win) win.close();
+      return this.showToast(`❌ ${result.error}`);
+    }
+    const bytes = Uint8Array.from(atob(result.data.data), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: result.data.mimeType }));
+    if (win) win.location.href = url; else window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }
+
+  // --- الموقع (Leaflet + OpenStreetMap، والبحث عبر Nominatim) ---
+  _visitLocationHTML() {
+    const loc = this._visitForm.location;
+    if (!loc) return `<div style="font-size:0.82rem;color:var(--text-light);margin-top:6px">ابحث عن المكان أو انقر على الخريطة لتحديد الموقع</div>`;
+    return `
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <input type="text" maxlength="200" style="flex:1;min-width:200px" placeholder="اسم الموقع (مثل: مسجد الحي، مقر الفريق)"
+               value="${App.esc(loc.name)}" oninput="app._visitForm.location.name=this.value">
+        <span style="font-size:0.76rem;color:var(--text-light);direction:ltr">${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}</span>
+        <a class="admin-btn outline" style="padding:6px 12px" href="${App.esc(App.mapsURL(loc))}" target="_blank" rel="noopener">فتح في الخرائط</a>
+        <button class="admin-btn outline" style="padding:6px 12px" type="button" onclick="app._clearVisitLocation()">🗑️ إزالة</button>
+      </div>`;
+  }
+
+  /** تُستدعى بعد كل رسم للتبويب: الخريطة تُنشأ من جديد لأن innerHTML يستبدل عنصرها */
+  _initVisitMap() {
+    const el = document.getElementById('visit-map');
+    if (!el) return;
+    if (!window.L) {
+      el.innerHTML = '<div style="padding:20px;text-align:center;color:var(--text-light)">تعذّر تحميل الخريطة — يمكن البحث أو لصق الإحداثيات</div>';
+      return;
+    }
+    if (this._visitMap) { this._visitMap.remove(); this._visitMap = null; }
+    const loc = this._visitForm.location;
+    const map = L.map(el).setView(loc ? [loc.lat, loc.lng] : App.RIYADH, loc ? 15 : 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, attribution: '&copy; OpenStreetMap',
+    }).addTo(map);
+    map.on('click', e => this._setVisitLocation(e.latlng.lat, e.latlng.lng, this._visitForm.location?.name || ''));
+    this._visitMap = map;
+    this._visitMarker = null;
+    if (loc) this._placeVisitMarker(loc.lat, loc.lng);
+  }
+
+  _placeVisitMarker(lat, lng) {
+    if (!this._visitMap) return;
+    if (this._visitMarker) this._visitMarker.setLatLng([lat, lng]);
+    else this._visitMarker = L.marker([lat, lng]).addTo(this._visitMap);
+  }
+
+  _setVisitLocation(lat, lng, name, zoom) {
+    this._visitForm.location = { name: name || '', lat: Number(lat), lng: Number(lng) };
+    this._placeVisitMarker(lat, lng);
+    if (zoom && this._visitMap) this._visitMap.setView([lat, lng], zoom);
+    this._refreshVisitFormParts();
+  }
+
+  _clearVisitLocation() {
+    this._visitForm.location = null;
+    if (this._visitMarker) { this._visitMarker.remove(); this._visitMarker = null; }
+    this._refreshVisitFormParts();
+  }
+
+  /** إحداثيات صريحة أو داخل رابط خرائط ("@24.71,46.67" أو "q=24.71,46.67") */
+  static parseCoordinates(text) {
+    // الأرقام العربية والفاصلة العشرية "٫" والفاصلة "،" تُوحَّد قبل المطابقة
+    const normalized = String(text)
+      .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+      .replace(/\u066B/g, '.').replace(/\u060C/g, ',');
+    const m = normalized.match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+    if (!m) return null;
+    const lat = parseFloat(m[1]), lng = parseFloat(m[2]);
+    return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+  }
+
+  async _searchVisitPlace() {
+    const input = document.getElementById('visit-place-query');
+    const box = document.getElementById('visit-place-results');
+    const q = (input?.value || '').trim();
+    if (!q || !box) return;
+    const coords = App.parseCoordinates(q);
+    if (coords) {
+      box.innerHTML = '';
+      return this._setVisitLocation(coords.lat, coords.lng, this._visitForm.location?.name || '', 16);
+    }
+    box.innerHTML = '<div class="visit-place-hint">⏳ جارٍ البحث…</div>';
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=ar&countrycodes=sa&q=${encodeURIComponent(q)}`;
+      const results = await (await fetch(url)).json();
+      this._visitPlaceResults = results;
+      box.innerHTML = results.length
+        ? results.map((r, i) => `<button type="button" class="visit-place-result" onclick="app._pickVisitPlace(${i})">
+            <strong>${App.esc(r.name || r.display_name.split('،')[0])}</strong>
+            <span>${App.esc(r.display_name)}</span></button>`).join('')
+        : '<div class="visit-place-hint">لا نتائج — جرّب اسماً آخر أو انقر على الخريطة</div>';
+    } catch {
+      box.innerHTML = '<div class="visit-place-hint">تعذّر البحث — انقر على الخريطة أو الصق الإحداثيات</div>';
+    }
+  }
+
+  _pickVisitPlace(index) {
+    const r = (this._visitPlaceResults || [])[index];
+    if (!r) return;
+    const box = document.getElementById('visit-place-results');
+    if (box) box.innerHTML = '';
+    this._setVisitLocation(parseFloat(r.lat), parseFloat(r.lon), r.name || r.display_name.split('،')[0], 16);
+  }
+
+  // --- الاتصال بالخادم ---
+  /** POST لإجراءات الإدخالات في Apps Script مع بيانات دخول المشرف (يتحقق منها الخادم مقابل تبويب users) */
+  async _postEntryAction(action, body) {
+    const scriptURL = CONFIG.sheets.users?.scriptURL;
+    const user = this._currentUser;
+    const record = user && this._sharedUsers.find(u => u.username === user.username);
+    if (!scriptURL || !record) return { ok: false, error: 'سجّل الدخول مجدداً ثم أعد المحاولة' };
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 90000);
+      // جسم نصي (text/plain) يتجنّب طلب CORS التمهيدي الذي لا يدعمه Apps Script
+      const resp = await fetch(`${scriptURL}?action=${action}`, {
+        method: 'POST', redirect: 'follow', signal: ctrl.signal,
+        body: JSON.stringify({ ...body, auth: { username: record.username, password: record.password } }),
+      });
+      clearTimeout(timer);
+      const data = await resp.json();
+      if (data.status === 'ok') return { ok: true, data };
+      if (data.status === 'unknown_action') return { ok: false, error: 'نسخة Apps Script المنشورة قديمة' };
+      return { ok: false, error: data.message || 'تعذّر تنفيذ الطلب' };
+    } catch (err) {
+      return { ok: false, error: err.name === 'AbortError' ? 'انتهت مهلة الاتصال' : 'تعذّر الاتصال بالخادم' };
+    }
+  }
+
+  async _loadVisitSchedule() {
+    this._visitLoading = true;
+    this._visitError = '';
+    if (this._adminTab === 'visits') this.renderAdmin();
+    const result = await this._postEntryAction('getSchedule', {});
+    this._visitLoading = false;
+    if (result.ok) {
+      this._visitSchedule = result.data.visits || [];
+    } else {
+      this._visitError = result.error;
+      if (!this._visitSchedule) this._visitSchedule = [];
+    }
+    if (this._adminTab === 'visits' && this.currentView === 'admin') this.renderAdmin();
+  }
+
+  _editVisitSchedule(id) {
+    const v = (this._visitSchedule || []).find(x => x.id === id);
+    if (!v) return;
+    this._visitForm = {
+      editingId: v.id, team: v.team, assignee: v.assignee,
+      when: this._localDateTimeValue(new Date(v.scheduledAt)),
+      reminder: v.reminderMinutes, notes: v.notes || '', cardName: v.cardName || '',
+      location: v.location ? { ...v.location } : null,
+      existingAttachment: v.attachment, newAttachment: null, removeAttachment: false,
+    };
+    this.renderAdmin();
+    document.getElementById('visit-form-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  _cancelVisitEdit() {
+    this._visitForm = App.emptyVisitForm();
+    this.renderAdmin();
+  }
+
+  async _submitVisitSchedule() {
+    const f = this._visitForm;
+    const when = f.when ? new Date(f.when) : null;
+    const original = f.editingId ? (this._visitSchedule || []).find(v => v.id === f.editingId) : null;
+    if (!f.team) return this.showToast('اختر الفريق');
+    if (!f.assignee) return this.showToast('اختر الزائر');
+    if (!when || isNaN(when)) return this.showToast('حدّد موعد الزيارة');
+    // datetime-local بلا ثوانٍ: موعد لم يُغيَّر يُرسل بقيمته الأصلية تماماً فلا يُعدّ تغييراً
+    const originalAt = original ? new Date(original.scheduledAt).getTime() : null;
+    const scheduledAt = original && this._localDateTimeValue(new Date(originalAt)) === f.when ? originalAt : when.getTime();
+    if (scheduledAt !== originalAt && scheduledAt <= Date.now()) {
+      return this.showToast('موعد الزيارة يجب أن يكون في المستقبل');
+    }
+
+    const body = {
+      team: f.team,
+      assignee: f.assignee,
+      scheduledAt,
+      reminderMinutes: f.reminder,
+      notes: f.notes.trim(),
+      cardName: f.cardName.trim(),
+      whenLabel: App.hijriDateTime(new Date(scheduledAt), true),
+      location: f.location ? { name: f.location.name.trim(), lat: f.location.lat, lng: f.location.lng } : null,
+    };
+    if (f.newAttachment) body.attachment = f.newAttachment;
+    if (f.editingId) {
+      body.id = f.editingId;
+      if (f.removeAttachment && !f.newAttachment) body.removeAttachment = true;
+    }
+
+    this._visitSaving = true;
+    this.renderAdmin();
+    const result = await this._postEntryAction(f.editingId ? 'updateScheduledVisit' : 'scheduleVisit', body);
+    this._visitSaving = false;
+    if (result.ok) {
+      const name = (this._sharedUsers.find(u => u.username === f.assignee) || {}).name || f.assignee;
+      const visit = result.data.visit;
+      const list = this._visitSchedule = this._visitSchedule || [];
+      if (visit) {
+        const index = list.findIndex(v => v.id === visit.id);
+        if (index >= 0) list[index] = visit; else list.push(visit);
+      }
+      if (f.editingId) {
+        const changes = result.data.changes || [];
+        this.showToast(changes.length ? `✅ حُفظ التعديل وأُبلغ ${name}: ${changes.join('، ')}` : 'لا تغييرات لحفظها');
+      } else {
+        this.showToast(`✅ أُسندت زيارة فريق ${f.team} إلى ${name}`);
+      }
+      this._visitForm = App.emptyVisitForm();
+    } else {
+      this.showToast(`❌ ${result.error}`);
+    }
+    if (this._adminTab === 'visits' && this.currentView === 'admin') this.renderAdmin();
+  }
+
+  async _cancelVisitSchedule(id) {
+    const visit = (this._visitSchedule || []).find(v => v.id === id);
+    if (!visit || !confirm(`إلغاء زيارة فريق ${visit.team} المسندة إلى ${visit.assigneeName}؟ سيصله إشعار بالإلغاء.`)) return;
+    const result = await this._postEntryAction('cancelScheduledVisit', { id });
+    if (result.ok) {
+      visit.status = 'cancelled';
+      if (this._visitForm.editingId === id) this._visitForm = App.emptyVisitForm();
+      this.showToast('تم إلغاء الموعد');
+    } else {
+      this.showToast(`❌ ${result.error}`);
+    }
+    if (this._adminTab === 'visits' && this.currentView === 'admin') this.renderAdmin();
   }
 
   // ---------- تبويب المستهدفات ----------
