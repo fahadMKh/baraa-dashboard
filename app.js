@@ -2152,6 +2152,7 @@ class App {
     if (tab === 'notifications' && !this._notifLog && !this._notifLoading) this._loadNotifications();
     if (tab === 'visits') {
       this._initVisitMap();
+      this._bindVisitPaste();
       if (!this._visitSchedule && !this._visitLoading) this._loadVisitSchedule();
     } else if (this._visitMap) {
       this._visitMap.remove();
@@ -2469,31 +2470,17 @@ class App {
     return `https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}`;
   }
 
-  /** فرق يغطيها نطاق مستخدم — null = كل الفرق (المشرف) */
-  _userTeamSet(user) {
-    if (user.role !== 'consultant') return null;
-    const full = this._fullTeams();
-    const set = new Set();
-    App.parseScope(user.team).forEach(item => {
-      if (full[item]) full[item].forEach(t => set.add(t));
-      else set.add(item);
-    });
-    return set;
-  }
-
-  /** من يصح إسناد زيارة الفريق إليه: المشرفون، والمستشارون الذين يشمل نطاقهم الفريق — المستشارون أولاً */
-  _visitAssignees(team) {
-    if (!team) return [];
+  /** كل المستشارين والمشرفين — الإسناد غير مقيّد بنطاق الزائر، المستشارون أولاً */
+  _visitAssignees() {
     return this._sharedUsers
       .filter(u => u.role && u.username)
-      .filter(u => { const set = this._userTeamSet(u); return !set || set.has(team); })
       .sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name, 'ar') : a.role === 'consultant' ? -1 : 1));
   }
 
   _visitAssigneeOptions() {
     const f = this._visitForm;
-    const list = this._visitAssignees(f.team);
-    const head = `<option value="">${f.team ? 'اختر الزائر' : 'اختر الفريق أولاً'}</option>`;
+    const list = this._visitAssignees();
+    const head = '<option value="">اختر الزائر</option>';
     return head + list.map(u => `<option value="${App.esc(u.username)}" ${u.username === f.assignee ? 'selected' : ''}>
       ${App.esc(u.name)} · ${App.esc((App.ROLE_LABELS[u.role] || u.role).replace(/^\S+\s/, ''))}</option>`).join('');
   }
@@ -2538,7 +2525,7 @@ class App {
           </div>
           <div class="admin-input-group">
             <label>الزائر</label>
-            <select id="visit-assignee" onchange="app._visitForm.assignee=this.value" ${f.team ? '' : 'disabled'}>
+            <select id="visit-assignee" onchange="app._visitForm.assignee=this.value">
               ${this._visitAssigneeOptions()}
             </select>
           </div>
@@ -2641,8 +2628,8 @@ class App {
         <tr class="${v.id === this._visitForm.editingId ? 'visit-row-editing' : ''}">
           <td style="min-width:200px">
             <div style="font-weight:600">${App.esc(App.hijriDateTime(v.scheduledAt))}</div>
-            <div style="font-size:0.76rem;color:${overdue ? 'var(--warning)' : 'var(--text-light)'}">
-              ${overdue ? '⚠️ متأخرة — ' : ''}${App.esc(this._relativeTime(v.scheduledAt))}</div>
+            <div style="font-size:0.76rem;color:var(--text-light);display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              ${overdue ? '<span class="visit-status overdue">⏰ متأخرة</span>' : ''}${App.esc(this._relativeTime(v.scheduledAt))}</div>
             ${active ? `<div style="margin-top:4px">${App.completenessBadge(App.visitMissing(v))}</div>` : ''}
           </td>
           <td>
@@ -2665,7 +2652,7 @@ class App {
             ${active
               ? `<button class="admin-btn outline" style="padding:6px 12px" onclick="app._editVisitSchedule('${id}')">✏️ تعديل</button>
                  <button class="admin-btn outline" style="padding:6px 12px" onclick="app._cancelVisitSchedule('${id}')">إلغاء</button>`
-              : `<span style="color:${st.color};font-weight:700">${st.icon} ${st.label}</span>`}
+              : `<span class="visit-status ${App.esc(v.status)}">${st.icon} ${st.label}</span>`}
           </td>
         </tr>`;
     }).join('');
@@ -2714,13 +2701,6 @@ class App {
   _onVisitTeamChange(team) {
     const f = this._visitForm;
     f.team = team;
-    // الزائر السابق قد لا يشمل نطاقه الفريق الجديد
-    if (!this._visitAssignees(team).some(u => u.username === f.assignee)) f.assignee = '';
-    const select = document.getElementById('visit-assignee');
-    if (select) {
-      select.innerHTML = this._visitAssigneeOptions();
-      select.disabled = !team;
-    }
   }
 
   // --- المرفق ---
@@ -2731,7 +2711,9 @@ class App {
       <label class="admin-btn outline" style="cursor:pointer">
         📎 ${current ? 'استبدال المرفق' : 'اختيار ملف'}
         <input type="file" accept="image/*,application/pdf" style="display:none" onchange="app._pickVisitAttachment(this.files[0]); this.value=''">
-      </label>`;
+      </label>
+      <button class="admin-btn outline" type="button" onclick="app._pasteVisitAttachment()"
+              title="أو اضغط Ctrl+V / ⌘V في الصفحة">📋 لصق من الحافظة</button>`;
     if (!current) return picker;
     const icon = current.mimeType === 'application/pdf' ? '📄' : '🖼️';
     const view = f.newAttachment
@@ -2761,6 +2743,39 @@ class App {
     } catch (err) {
       this.showToast(`❌ ${err.message}`);
     }
+  }
+
+  /** زر "لصق من الحافظة": صورة أو PDF منسوخ (يطلب المتصفح الإذن عند أول استخدام) */
+  async _pasteVisitAttachment() {
+    try {
+      if (!navigator.clipboard?.read) throw new Error('unsupported');
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith('image/') || t === 'application/pdf');
+        if (!type) continue;
+        const blob = await item.getType(type);
+        const ext = type === 'application/pdf' ? 'pdf' : (type.split('/')[1] || 'png');
+        return this._pickVisitAttachment(new File([blob], `البطاقة.${ext}`, { type }));
+      }
+      this.showToast('لا توجد صورة أو ملف PDF منسوخ في الحافظة');
+    } catch {
+      this.showToast('تعذّر قراءة الحافظة — اضغط Ctrl+V أو ⌘V في الصفحة للصق');
+    }
+  }
+
+  /** اللصق بلوحة المفاتيح (Ctrl+V / ⌘V) في صفحة الإسناد: الملف المنسوخ يصبح مرفق البطاقة.
+   *  النص يُلصق في الحقول كالمعتاد — يُعترض اللصق فقط إن حمل صورة أو PDF */
+  _bindVisitPaste() {
+    if (this._visitPasteBound) return;
+    this._visitPasteBound = true;
+    document.addEventListener('paste', e => {
+      if (this.currentView !== 'admin' || this._adminTab !== 'visits') return;
+      const file = [...(e.clipboardData?.files || [])]
+        .find(f => f.type.startsWith('image/') || f.type === 'application/pdf');
+      if (!file) return;
+      e.preventDefault();
+      this._pickVisitAttachment(file);
+      this.showToast('📎 أُرفق الملف الملصوق');
+    });
   }
 
   _removeVisitAttachment() {

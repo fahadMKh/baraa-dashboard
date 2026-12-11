@@ -2175,3 +2175,20 @@ body.auth-required .skip-link { display: none !important; }
 .visit-place-result span { font-size: 0.76rem; color: var(--text-light); }
 .visit-place-hint { font-size: 0.82rem; color: var(--text-light); margin-top: 6px; }
 .visit-row-editing td { background: rgba(0, 212, 184, 0.08); }
+
+/* شارة حالة الموعد — بارزة وملوّنة بحسب الحالة (كما في التطبيق) */
+.visit-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+  border: 1px solid currentColor;
+}
+.visit-status.done      { color: #2E9E5B; background: rgba(46, 158, 91, 0.14); }
+.visit-status.notHeld   { color: var(--danger); background: rgba(255, 123, 92, 0.14); }
+.visit-status.cancelled { color: var(--text-light); background: rgba(154, 165, 177, 0.14); }
+.visit-status.overdue   { color: var(--warning); background: rgba(255, 181, 71, 0.14); }
