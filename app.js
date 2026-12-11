@@ -2952,6 +2952,14 @@ class App {
   }
 
   // --- الاتصال بالخادم ---
+  /** كلمة المرور بقاعدة الخادم (_passwordHash في Apps Script): Base64 صالح بطول من مضاعفات ٤ يبقى كما هو،
+   *  وغيره يُرمَّز. ضروري لأن fetchUsers يقبل Base64 بلا حشو (مثل "123456") فيختلف عن الخادم */
+  static serverPasswordHash(value) {
+    const s = String(value || '').trim();
+    if (s.length > 2 && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s)) return s;
+    return btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+  }
+
   /** POST لإجراءات الإدخالات في Apps Script مع بيانات دخول المشرف (يتحقق منها الخادم مقابل تبويب users) */
   async _postEntryAction(action, body) {
     const scriptURL = CONFIG.sheets.users?.scriptURL;
@@ -2964,7 +2972,7 @@ class App {
       // جسم نصي (text/plain) يتجنّب طلب CORS التمهيدي الذي لا يدعمه Apps Script
       const resp = await fetch(`${scriptURL}?action=${action}`, {
         method: 'POST', redirect: 'follow', signal: ctrl.signal,
-        body: JSON.stringify({ ...body, auth: { username: record.username, password: record.password } }),
+        body: JSON.stringify({ ...body, auth: { username: record.username, password: App.serverPasswordHash(record.password) } }),
       });
       clearTimeout(timer);
       const data = await resp.json();
